@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func apiBase() string {
@@ -25,6 +28,13 @@ func adminToken() string {
 		return v
 	}
 	return strings.TrimSpace(os.Getenv("AegisAdminToken"))
+}
+
+func postgresDSN() string {
+	if v := os.Getenv("DATABASE_URL"); v != "" {
+		return v
+	}
+	return "postgres://aegis:aegis@127.0.0.1:5432/aegis?sslmode=disable"
 }
 
 func apiUp() bool {
@@ -98,6 +108,7 @@ func TestEncoreAPIRejectsUnauthenticatedMutations(t *testing.T) {
 		{http.MethodPost, "/execute", `{"symbol":"BTCUSDT"}`},
 		{http.MethodPost, "/config/update", `{"maxLeverage":5}`},
 		{http.MethodGet, "/account/health", ""},
+		{http.MethodGet, "/config/audit", ""},
 	}
 	for _, p := range paths {
 		resp, b := doJSON(t, p.method, p.path, "", p.body)
@@ -109,6 +120,25 @@ func TestEncoreAPIRejectsUnauthenticatedMutations(t *testing.T) {
 	resp, b := doJSON(t, http.MethodPost, "/bot/pause", token, "")
 	if resp.StatusCode >= 400 {
 		t.Fatalf("authenticated pause failed: %d %s", resp.StatusCode, string(b))
+	}
+}
+
+func TestEncoreConfigAuditRedactsAuthHeaders(t *testing.T) {
+	requireAPI(t)
+	token := requireToken(t)
+	resp, b := doJSON(t, http.MethodPost, "/config/update", token, `{"maxLeverage":5}`)
+	if resp.StatusCode >= 400 {
+		t.Fatalf("config update: %d %s", resp.StatusCode, string(b))
+	}
+	resp, b = doJSON(t, http.MethodGet, "/config/audit", token, "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("config audit: %d %s", resp.StatusCode, string(b))
+	}
+	low := strings.ToLower(string(b))
+	for _, leak := range []string{strings.ToLower(token), "authorization", "x-aegis-admin-token", "xaegisadmintoken", "bearer "} {
+		if strings.Contains(low, leak) {
+			t.Fatalf("audit payload leaked %q: %s", leak, string(b))
+		}
 	}
 }
 
@@ -124,8 +154,10 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 		t.Fatalf("status %d %s", resp.StatusCode, string(b))
 	}
 	var st struct {
-		PaperMode      bool `json:"paperMode"`
-		TradingEnabled bool `json:"tradingEnabled"`
+		PaperMode            bool   `json:"paperMode"`
+		TradingEnabled       bool   `json:"tradingEnabled"`
+		LiveExecutionWired   bool   `json:"liveExecutionWired"`
+		LiveOrderAttempts    uint64 `json:"liveOrderAttempts"`
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
 		t.Fatal(err)
@@ -133,47 +165,76 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 	if !st.PaperMode {
 		t.Fatalf("expected paperMode=true, status=%s", string(b))
 	}
+	if st.LiveExecutionWired {
+		t.Fatal("paper mode wired a live execution client")
+	}
 
-	// Flatten any leftover paper/live position before the isolated execute.
 	_, _ = doJSON(t, http.MethodPost, "/bot/kill", token, "")
 	_, _ = doJSON(t, http.MethodPost, "/bot/start", token, "")
 
-	resp, b = doJSON(t, http.MethodPost, "/execute", token, `{"symbol":"BTCUSDT"}`)
-	if resp.StatusCode >= 500 {
-		t.Fatalf("paper execute server error %d %s", resp.StatusCode, string(b))
+	deadline := time.Now().Add(25 * time.Second)
+	var lastBody []byte
+	var lastCode int
+	for time.Now().Before(deadline) {
+		resp, b = doJSON(t, http.MethodPost, "/execute", token, `{"symbol":"BTCUSDT"}`)
+		lastBody, lastCode = b, resp.StatusCode
+		if resp.StatusCode == 200 {
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+	if lastCode != 200 {
+		t.Fatalf("paper execute never succeeded: %d %s", lastCode, string(lastBody))
 	}
 	var out struct {
 		OK      bool   `json:"ok"`
 		Symbol  string `json:"symbol"`
 		Message string `json:"message"`
 	}
-	_ = json.Unmarshal(b, &out)
-	if resp.StatusCode == 200 {
-		if !strings.Contains(strings.ToLower(out.Message), "paper") {
-			t.Fatalf("paper execute must not report a live fill: %s", string(b))
-		}
-		resp, b = doJSON(t, http.MethodGet, "/position/live", "", "")
-		if resp.StatusCode != 200 {
-			t.Fatalf("position/live %d %s", resp.StatusCode, string(b))
-		}
-		var live struct {
-			HasPosition bool `json:"hasPosition"`
-			Position    struct {
-				Paper    bool `json:"paper"`
-				Leverage int  `json:"leverage"`
-			} `json:"position"`
-		}
-		if err := json.Unmarshal(b, &live); err != nil {
-			t.Fatal(err)
-		}
-		if !live.HasPosition || !live.Position.Paper {
-			t.Fatalf("paper execute must open a paper position, got %s", string(b))
-		}
-		if live.Position.Leverage > 5 {
-			t.Fatalf("paper leverage %d exceeds 5", live.Position.Leverage)
-		}
-	} else {
-		t.Logf("paper execute status=%d body=%s", resp.StatusCode, string(b))
+	if err := json.Unmarshal(lastBody, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || !strings.Contains(strings.ToLower(out.Message), "paper") {
+		t.Fatalf("paper execute must report a paper fill: %s", string(lastBody))
+	}
+
+	resp, b = doJSON(t, http.MethodGet, "/position/live", "", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("position/live %d %s", resp.StatusCode, string(b))
+	}
+	var live struct {
+		HasPosition bool `json:"hasPosition"`
+		Position    struct {
+			Paper    bool    `json:"paper"`
+			Leverage int     `json:"leverage"`
+			Quantity float64 `json:"quantity"`
+			Entry    float64 `json:"entryPrice"`
+		} `json:"position"`
+	}
+	if err := json.Unmarshal(b, &live); err != nil {
+		t.Fatal(err)
+	}
+	if !live.HasPosition || !live.Position.Paper || live.Position.Quantity <= 0 || live.Position.Entry <= 0 {
+		t.Fatalf("paper execute must open a real simulated paper position, got %s", string(b))
+	}
+
+	db, err := sql.Open("pgx", postgresDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var openN int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM positions WHERE paper=true AND status IN ('open','unprotected','flattening')`).Scan(&openN); err != nil {
+		t.Fatal(err)
+	}
+	if openN < 1 {
+		t.Fatal("paper execute did not persist an open paper position in Postgres")
+	}
+
+	resp, b = doJSON(t, http.MethodGet, "/status", "", "")
+	_ = json.Unmarshal(b, &st)
+	if st.LiveOrderAttempts != 0 {
+		t.Fatalf("paper execute attempted %d live order requests", st.LiveOrderAttempts)
 	}
 
 	resp, b = doJSON(t, http.MethodPost, "/bot/kill", token, "")
@@ -187,6 +248,40 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 	_ = json.Unmarshal(b, &after)
 	if after.HasPosition {
 		t.Fatalf("paper kill left a position: %s", string(b))
+	}
+	var stillOpen int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM positions WHERE paper=true AND status IN ('open','unprotected','flattening')`).Scan(&stillOpen); err != nil {
+		t.Fatal(err)
+	}
+	if stillOpen != 0 {
+		t.Fatal("paper close left an open Postgres position")
+	}
+
+	var closedStatus, reason string
+	var exitPx, realized float64
+	var closedAt time.Time
+	if err := db.QueryRow(`
+		SELECT status, COALESCE(exit_price,0), COALESCE(realized_pnl,0), COALESCE(exit_reason,''), closed_at
+		FROM positions WHERE paper=true ORDER BY id DESC LIMIT 1
+	`).Scan(&closedStatus, &exitPx, &realized, &reason, &closedAt); err != nil {
+		t.Fatal(err)
+	}
+	if closedStatus != "closed" || exitPx <= 0 || closedAt.IsZero() {
+		t.Fatalf("paper close not persisted status=%s exit=%v realized=%v reason=%s closed=%v",
+			closedStatus, exitPx, realized, reason, closedAt)
+	}
+
+	restarted, err := sql.Open("pgx", postgresDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	var resurrected int
+	if err := restarted.QueryRow(`SELECT COUNT(*) FROM positions WHERE paper=true AND status IN ('open','unprotected','flattening')`).Scan(&resurrected); err != nil {
+		t.Fatal(err)
+	}
+	if resurrected != 0 {
+		t.Fatal("restart query resurrected a closed paper position")
 	}
 }
 

@@ -12,12 +12,12 @@ import (
 	"encore.app/coinglass"
 	"encore.app/config"
 	"encore.app/execution"
+	"encore.app/exit"
 	"encore.app/guardian"
 	"encore.app/ledger"
 	"encore.app/market"
 	"encore.app/model"
 	"encore.app/risk"
-	"encore.app/exit"
 	"encore.app/signal"
 	"encore.app/universe"
 )
@@ -65,7 +65,7 @@ func NewRuntime(
 		Hub: hub, Universe: uni, Risk: r, Execution: ex, Guardian: g,
 		Ledger: led, Telegram: tg, CoinGlass: cg, Binance: bc,
 		exitMgr: &exit.Manager{Execution: ex},
-		state: model.StateIdle, cgScores: make(map[string]float64),
+		state:   model.StateIdle, cgScores: make(map[string]float64),
 		lastWSHealthy: time.Now(), last1hClose: make(map[string]time.Time),
 		paper: NewPaperLedger(),
 	}
@@ -405,7 +405,11 @@ func (rt *Runtime) managePosition(ctx context.Context, pos *guardian.InternalPos
 		if act.ClosePct >= 1 || act.ClosePct == 0 && act.Reason != "" {
 			if rt.paper != nil {
 				t := rt.paper.Close(pos, st.LastPrice, act.Reason)
-				rt.Risk.RecordClosePnL(t.NetPnL)
+				rt.persistPaperClose(ctx, pos, t)
+			} else {
+				rt.persistPaperClose(ctx, pos, PaperTrade{
+					ExitPrice: st.LastPrice, ExitReason: act.Reason, ExitTime: time.Now().UTC(),
+				})
 			}
 			rt.setOpenPos(nil)
 			rt.persistControl(ctx)
@@ -506,7 +510,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		Quantity: result.FilledQty, RemainingQty: result.FilledQty,
 		EntryPrice: result.FilledPx, StopPrice: stop, TakeProfitPrice: tp,
 		EntryTime: time.Now().UnixMilli(),
-		Playbook: sig.Playbook, StrengthAtEntry: sig.Strength, Session: sig.Session,
+		Playbook:  sig.Playbook, StrengthAtEntry: sig.Strength, Session: sig.Session,
 		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
 	}
 	rt.setOpenPos(pos)

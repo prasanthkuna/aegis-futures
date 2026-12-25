@@ -9,11 +9,11 @@ import (
 
 // APIError is a Binance REST error with HTTP status and body.
 type APIError struct {
-	Method            string
-	Path              string
-	Status            int
-	Body              string
-	UnknownExecution  bool
+	Method             string
+	Path               string
+	Status             int
+	Body               string
+	UnknownExecution   bool
 	ServiceUnavailable bool
 }
 
@@ -53,4 +53,30 @@ func IsNoNeedMarginChange(err error) bool {
 	}
 	s := err.Error()
 	return strings.Contains(s, "-4046") || strings.Contains(strings.ToLower(s), "no need to change margin type")
+}
+
+// IsOrderNotFound reports Binance -2013 (order does not exist).
+func IsOrderNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "-2013") || strings.Contains(strings.ToLower(s), "order does not exist")
+}
+
+// IsDefiniteReject reports a placement error where the exchange confirmed the
+// order was never accepted. Timeouts, transport failures, HTTP 5xx, and
+// unknown-execution responses are not definite rejects.
+func IsDefiniteReject(err error) bool {
+	if err == nil {
+		return false
+	}
+	var api *APIError
+	if !errors.As(err, &api) {
+		return false
+	}
+	if api.UnknownExecution || api.ServiceUnavailable || api.Status >= 500 {
+		return false
+	}
+	return api.Status >= 400 && api.Status < 500
 }

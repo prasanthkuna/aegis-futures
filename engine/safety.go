@@ -125,8 +125,43 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	} else {
 		gross = (pos.EntryPrice - exitPx) * qty
 	}
+	funding := 0.0
+	if !pos.Paper && rt.Execution != nil && rt.Execution.Client != nil {
+		var fill execution.CloseFill
+		var recErr error
+		for attempt := 0; attempt < 5; attempt++ {
+			fill, recErr = rt.Execution.ReconcileClose(ctx, pos.Symbol, pos.Side, pos.EntryTime)
+			if recErr == nil && fill.ExitPrice > 0 {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if recErr == nil && fill.ExitPrice > 0 {
+			exitPx = fill.ExitPrice
+			if fill.Quantity > 0 {
+				qty = fill.Quantity
+			}
+			fees = fill.Fees
+			pos.Fees = 0
+			funding = fill.Funding
+			if fill.Realized != 0 {
+				gross = fill.Realized
+			} else if pos.Side == model.SideLong {
+				gross = (exitPx - pos.EntryPrice) * qty
+			} else {
+				gross = (pos.EntryPrice - exitPx) * qty
+			}
+		} else {
+			log.Printf("live close reconcile incomplete for %s: %v", pos.Symbol, recErr)
+			if pos.Side == model.SideLong {
+				gross = (exitPx - pos.EntryPrice) * qty
+			} else {
+				gross = (pos.EntryPrice - exitPx) * qty
+			}
+		}
+	}
 	totalFees := pos.Fees + fees
-	net := gross - totalFees
+	net := gross - totalFees + funding
 	rMult := 0.0
 	if pos.RiskUSD > 0 {
 		rMult = net / pos.RiskUSD
@@ -135,20 +170,41 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	if pos.Paper {
 		mode = "paper"
 	}
-	if rt.Ledger != nil && !pos.Paper {
+	if rt.Ledger != nil {
 		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
-			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees,
+			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: mode,
 		})
 		if pos.ID > 0 {
-			_ = rt.Ledger.ClosePosition(ctx, pos.ID, "closed")
+			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason)
 		}
 	}
 	rt.Risk.RecordClosePnL(net)
+	rt.persistControl(ctx)
+}
+
+func (rt *Runtime) persistPaperClose(ctx context.Context, pos *guardian.InternalPosition, t PaperTrade) {
+	if pos == nil {
+		return
+	}
+	if rt.Ledger != nil {
+		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+			Symbol: pos.Symbol, Side: string(pos.Side),
+			EntryTime: t.EntryTime, ExitTime: t.ExitTime,
+			EntryPrice: t.EntryPrice, ExitPrice: t.ExitPrice, Quantity: t.Quantity,
+			Leverage: config.Live.Get().MaxLeverage, GrossPnL: t.GrossPnL, Fees: t.Fees,
+			NetPnL: t.NetPnL, RMultiple: t.RMultiple, ExitReason: t.ExitReason, Playbook: t.Playbook,
+			Session: t.Session, Mode: "paper",
+		})
+		if pos.ID > 0 {
+			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", t.ExitPrice, t.NetPnL, t.Fees, 0, t.ExitReason)
+		}
+	}
+	rt.Risk.RecordClosePnL(t.NetPnL)
 	rt.persistControl(ctx)
 }
 
@@ -266,7 +322,8 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 			rt.Risk.Load(snap)
 			rt.Risk.ResetDailyIfNeeded(time.Now().UTC())
 		}
-		if p, err := rt.Ledger.LoadOpenPosition(ctx); err == nil && p != nil {
+		paper := config.IsPaperMode()
+		if p, err := rt.Ledger.LoadOpenPositionForMode(ctx, paper); err == nil && p != nil {
 			side := model.SideLong
 			if p.Side == string(model.SideShort) {
 				side = model.SideShort
@@ -279,6 +336,32 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 				RiskUSD: p.RiskUSD, Fees: p.Fees, Status: p.Status, Unprotected: p.Unprotected,
 				ExitPhase: "PROTECTED",
 			})
+			if !paper && rt.Execution != nil {
+				qty := p.RemainingQty
+				if qty <= 0 {
+					qty = p.Quantity
+				}
+				rt.Execution.RestoreOwned(p.Symbol, side, qty)
+			}
+		}
+		if paper && rt.paper != nil {
+			if closed, err := rt.Ledger.LoadClosedTrades(ctx, "paper"); err == nil {
+				loaded := make([]PaperTrade, 0, len(closed))
+				for i, t := range closed {
+					side := model.SideLong
+					if t.Side == string(model.SideShort) {
+						side = model.SideShort
+					}
+					loaded = append(loaded, PaperTrade{
+						ID: int64(i + 1), Symbol: t.Symbol, Side: side,
+						EntryTime: t.EntryTime, ExitTime: t.ExitTime,
+						EntryPrice: t.EntryPrice, ExitPrice: t.ExitPrice, Quantity: t.Quantity,
+						GrossPnL: t.GrossPnL, Fees: t.Fees, NetPnL: t.NetPnL, RMultiple: t.RMultiple,
+						ExitReason: t.ExitReason, Playbook: t.Playbook, Session: t.Session,
+					})
+				}
+				rt.paper.LoadClosed(loaded)
+			}
 		}
 	}
 
@@ -316,8 +399,17 @@ func (rt *Runtime) Kill(ctx context.Context, reason string) error {
 	_ = rt.Telegram.Send(ctx, "KILL_SWITCH", reason)
 	if config.IsPaperMode() {
 		if pos := rt.OpenPosition(); pos != nil {
-			if rt.Ledger != nil && pos.ID > 0 {
-				_ = rt.Ledger.ClosePosition(ctx, pos.ID, "killed")
+			mark := pos.EntryPrice
+			if rt.Hub != nil {
+				if st, ok := rt.Hub.Snapshot(pos.Symbol); ok && st.LastPrice > 0 {
+					mark = st.LastPrice
+				}
+			}
+			if rt.paper != nil {
+				t := rt.paper.Close(pos, mark, "killed")
+				rt.persistPaperClose(ctx, pos, t)
+			} else if rt.Ledger != nil && pos.ID > 0 {
+				_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "killed", mark, 0, 0, 0, "killed")
 			}
 			rt.setOpenPos(nil)
 		}
@@ -327,7 +419,7 @@ func (rt *Runtime) Kill(ctx context.Context, reason string) error {
 	if rt.Execution == nil {
 		return fmt.Errorf("execution unavailable")
 	}
-	if err := rt.Execution.FlattenAll(ctx); err != nil {
+	if err := rt.Execution.FlattenOwned(ctx); err != nil {
 		rt.Risk.SetStateMismatch(true)
 		rt.persistControl(ctx)
 		return err
@@ -360,8 +452,8 @@ func (rt *Runtime) StartBot(ctx context.Context) error {
 		return fmt.Errorf("cannot start: state mismatch")
 	}
 	if snap.KillSwitch {
-		if rt.Binance != nil && !config.IsPaperMode() {
-			if err := rt.Execution.FlattenAll(ctx); err != nil {
+		if rt.Execution != nil && rt.Execution.Client != nil && !config.IsPaperMode() {
+			if err := rt.Execution.FlattenOwned(ctx); err != nil {
 				return fmt.Errorf("kill switch active and flatten incomplete: %w", err)
 			}
 		}

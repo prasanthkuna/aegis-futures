@@ -316,16 +316,54 @@ func (c *Client) SetMarginType(ctx context.Context, symbol, marginType string) e
 }
 
 func (c *Client) UserTrades(ctx context.Context, symbol string, orderID int64) ([]UserTrade, error) {
+	return c.UserTradesSince(ctx, symbol, orderID, 0)
+}
+
+func (c *Client) UserTradesSince(ctx context.Context, symbol string, orderID, startTimeMs int64) ([]UserTrade, error) {
 	p := url.Values{}
 	p.Set("symbol", symbol)
 	if orderID > 0 {
 		p.Set("orderId", strconv.FormatInt(orderID, 10))
 	}
+	if startTimeMs > 0 {
+		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
+	}
+	p.Set("limit", "1000")
 	body, err := c.Get(ctx, "/fapi/v1/userTrades", true, p)
 	if err != nil {
 		return nil, err
 	}
 	var out []UserTrade
+	return out, json.Unmarshal(body, &out)
+}
+
+type IncomeRecord struct {
+	Symbol     string `json:"symbol"`
+	IncomeType string `json:"incomeType"`
+	Income     string `json:"income"`
+	Asset      string `json:"asset"`
+	Time       int64  `json:"time"`
+	TranID     int64  `json:"tranId"`
+	TradeID    string `json:"tradeId"`
+}
+
+func (c *Client) Income(ctx context.Context, symbol, incomeType string, startTimeMs int64) ([]IncomeRecord, error) {
+	p := url.Values{}
+	if symbol != "" {
+		p.Set("symbol", symbol)
+	}
+	if incomeType != "" {
+		p.Set("incomeType", incomeType)
+	}
+	if startTimeMs > 0 {
+		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
+	}
+	p.Set("limit", "1000")
+	body, err := c.Get(ctx, "/fapi/v1/income", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out []IncomeRecord
 	return out, json.Unmarshal(body, &out)
 }
 

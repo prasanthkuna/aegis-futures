@@ -1,0 +1,29 @@
+package ledger
+
+import "context"
+
+// Journal adapts Store to execution.OrderJournal without importing execution.
+type Journal struct {
+	Store *Store
+}
+
+func (j Journal) RecordIntent(symbol, side, orderType, clientID string, price, qty float64, reduceOnly bool) error {
+	if j.Store == nil {
+		return nil
+	}
+	return j.Store.InsertOrder(context.Background(), symbol, side, orderType, clientID, 0, price, qty, "PENDING", reduceOnly)
+}
+
+func (j Journal) RecordOutcome(clientID, status, intentState string, exchangeID int64, avgPx, filledQty, fees float64) error {
+	if j.Store == nil {
+		return nil
+	}
+	return j.Store.UpdateOrderOutcome(context.Background(), clientID, status, intentState, exchangeID, avgPx, filledQty, fees)
+}
+
+func (j Journal) LookupUnresolved(symbol string) (string, error) {
+	if j.Store == nil {
+		return "", nil
+	}
+	return j.Store.LookupUnresolvedOrder(context.Background(), symbol)
+}

@@ -10,6 +10,7 @@ import (
 
 type Candle struct {
 	Open, High, Low, Close, Volume float64
+	OpenTime                       time.Time
 	CloseTime                      time.Time
 }
 
@@ -111,10 +112,22 @@ func (h *Hub) OnKline(k binanceex.Kline) {
 	ls := h.ensureLocked(k.Symbol)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	ls.st.Candles5m = append(ls.st.Candles5m, Candle{
+	next := Candle{
 		Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
-		Volume: k.Volume, CloseTime: k.CloseTime,
-	})
+		Volume: k.Volume, OpenTime: k.OpenTime, CloseTime: k.CloseTime,
+	}
+	replaced := false
+	if n := len(ls.st.Candles5m); n > 0 {
+		last := ls.st.Candles5m[n-1]
+		if (!next.CloseTime.IsZero() && last.CloseTime.Equal(next.CloseTime)) ||
+			(!next.OpenTime.IsZero() && last.OpenTime.Equal(next.OpenTime)) {
+			ls.st.Candles5m[n-1] = next
+			replaced = true
+		}
+	}
+	if !replaced {
+		ls.st.Candles5m = append(ls.st.Candles5m, next)
+	}
 	max := config.SwingLookback + 2
 	if config.IsCoreSwingMode() || isCoreSymbol(k.Symbol) {
 		max = config.CoreSwing5mKeep
@@ -145,7 +158,7 @@ func (h *Hub) SeedCandles5m(symbol string, bars []binanceex.KlineBar) {
 	for i, b := range bars {
 		out[i] = Candle{
 			Open: b.Open, High: b.High, Low: b.Low, Close: b.Close,
-			Volume: b.Volume, CloseTime: b.CloseTime,
+			Volume: b.Volume, OpenTime: b.OpenTime, CloseTime: b.CloseTime,
 		}
 	}
 	max := config.CoreSwing5mKeep

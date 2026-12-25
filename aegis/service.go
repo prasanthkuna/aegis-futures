@@ -31,24 +31,42 @@ type Service struct {
 func initService() (*Service, error) {
 	hub := market.NewHub()
 	net := binanceex.ResolveNetwork(context.Background(), useTestnet())
-	var bc *binanceex.Client
-	if hasBinanceKeys() {
-		bc = binanceex.NewClientWithNetwork(binanceAPIKey(), binanceAPISecret(), net)
-		if err := bc.LoadExchangeFilters(context.Background()); err != nil {
-			log.Printf("exchangeInfo load: %v", err)
+	config.SetPaperMode(paperModeEnabled())
+
+	// Public market-data client is always unauthenticated. Paper mode must never
+	// instantiate or wire a signed live execution client.
+	marketClient := binanceex.NewClientWithNetwork("", "", net)
+	if err := marketClient.LoadExchangeFilters(context.Background()); err != nil {
+		log.Printf("exchangeInfo load: %v", err)
+	}
+
+	var execClient *binanceex.Client
+	if !paperModeEnabled() && hasBinanceKeys() {
+		execClient = binanceex.NewClientWithNetwork(binanceAPIKey(), binanceAPISecret(), net)
+		if err := execClient.LoadExchangeFilters(context.Background()); err != nil {
+			log.Printf("signed exchangeInfo load: %v", err)
 		}
 	}
-	uni := universe.NewManager(hub, bc)
+	bc := marketClient
+	if execClient != nil {
+		bc = execClient
+	}
+	uni := universe.NewManager(hub, marketClient)
 	r := risk.NewEngine()
-	config.SetPaperMode(paperModeEnabled())
 	r.SetTradingEnabled(tradingEnabled() || paperModeEnabled())
-	ex := execution.New(bc)
-	g := guardian.New(bc, ex)
+	ex := execution.New(execClient)
+	g := guardian.New(execClient, ex)
 	led := ledger.New(db)
+	ex.SetJournal(ledger.Journal{Store: led})
 	tg := alerts.NewTelegram("", "")
 	cg := coinglass.NewClient("")
 
 	rt := engine.NewRuntime(hub, uni, r, ex, g, led, tg, cg, bc)
+	if paperModeEnabled() {
+		rt.Binance = marketClient
+		rt.Execution = ex
+		rt.Guardian = guardian.New(nil, ex)
+	}
 	svc := &Service{rt: rt, hub: hub}
 
 	ctx, cancel := context.WithCancel(context.Background())
