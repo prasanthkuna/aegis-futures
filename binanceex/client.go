@@ -1,6 +1,7 @@
 package binanceex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -283,6 +284,37 @@ func (c *Client) CommissionRate(ctx context.Context, symbol string) (*Commission
 		return nil, fmt.Errorf("commissionRate missing taker rate for %s", symbol)
 	}
 	return &out, nil
+}
+
+// ADLQuantileRow is one symbol's auto-deleveraging queue estimate (0 lowest .. 4 highest).
+type ADLQuantileRow struct {
+	Symbol      string         `json:"symbol"`
+	ADLQuantile map[string]int `json:"adlQuantile"`
+}
+
+// ADLQuantile reads /fapi/v1/adlQuantile (signed, USER_DATA). Empty symbol returns all positions.
+func (c *Client) ADLQuantile(ctx context.Context, symbol string) ([]ADLQuantileRow, error) {
+	if c == nil || !c.HasCredentials() {
+		return nil, fmt.Errorf("binance credentials unavailable for adlQuantile")
+	}
+	p := url.Values{}
+	if symbol != "" {
+		p.Set("symbol", symbol)
+	}
+	body, err := c.Get(ctx, "/fapi/v1/adlQuantile", true, p)
+	if err != nil {
+		return nil, err
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) > 0 && body[0] == '{' {
+		var one ADLQuantileRow
+		if err := json.Unmarshal(body, &one); err != nil {
+			return nil, err
+		}
+		return []ADLQuantileRow{one}, nil
+	}
+	var out []ADLQuantileRow
+	return out, json.Unmarshal(body, &out)
 }
 
 func (c *Client) FundingRates(ctx context.Context, symbol string, startTimeMs, endTimeMs int64) ([]FundingRate, error) {
