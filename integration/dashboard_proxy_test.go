@@ -61,7 +61,6 @@ func startDashboard(t *testing.T) {
 		"AEGIS_ADMIN_TOKEN="+token,
 		"AEGIS_DASHBOARD_PASSWORD="+password,
 		"AEGIS_OPERATOR_SECRET="+password,
-		"NEXT_PUBLIC_API_BASE_URL="+apiBase(),
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

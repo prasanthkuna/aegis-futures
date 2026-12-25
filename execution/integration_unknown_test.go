@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"encore.app/binanceex"
+	"encore.app/config"
 	"encore.app/ledger"
 	"encore.app/model"
 
@@ -315,7 +316,7 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(12 * time.Second)
+	deadline := time.Now().Add(config.UnknownNotFoundGrace + 12*time.Second)
 	var resolved string
 	var status string
 	for time.Now().Before(deadline) {

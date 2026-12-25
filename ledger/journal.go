@@ -46,3 +46,10 @@ func (j Journal) LookupIntent(clientID string) (int64, float64, bool, error) {
 	}
 	return j.Store.LookupIntent(context.Background(), clientID)
 }
+
+func (j Journal) LookupIntentUpdatedAt(clientID string) (int64, error) {
+	if j.Store == nil {
+		return 0, errJournalUnavailable
+	}
+	return j.Store.LookupIntentUpdatedAt(context.Background(), clientID)
+}

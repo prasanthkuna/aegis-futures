@@ -31,7 +31,7 @@ const (
 	MaxEntryAttempts  = 2
 	FillPollInterval  = 200 * time.Millisecond
 	UnknownOrderGrace    = 2 * time.Second
-	UnknownNotFoundGrace = 2 * time.Second
+	UnknownNotFoundGrace = 15 * time.Second
 	MaxTradeDuration  = 30 * time.Minute
 	CoinGlassPoll     = 3 * time.Minute
 	GuardianInterval  = 1 * time.Second

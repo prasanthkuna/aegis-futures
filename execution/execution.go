@@ -667,12 +667,25 @@ func (s *Service) intentCreatedAt(clientID string) time.Time {
 	return time.UnixMilli(ms)
 }
 
+// unknownSince is when the intent entered UNKNOWN (the timeout/ambiguous
+// response), not when the INTENT row was written before the HTTP call.
+func (s *Service) unknownSince(clientID string) time.Time {
+	if s.Journal == nil {
+		return time.Time{}
+	}
+	ms, err := s.Journal.LookupIntentUpdatedAt(clientID)
+	if err != nil || ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
 func (s *Service) unknownGraceElapsed(clientID string) bool {
-	created := s.intentCreatedAt(clientID)
-	if created.IsZero() {
+	since := s.unknownSince(clientID)
+	if since.IsZero() {
 		return true
 	}
-	return time.Since(created) >= config.UnknownNotFoundGrace
+	return time.Since(since) >= config.UnknownNotFoundGrace
 }
 
 // resolveUnknownIfAbsent transitions an UNKNOWN intent to NOT_FOUND only when
