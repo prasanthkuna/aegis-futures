@@ -96,6 +96,29 @@ func (l *PaperLedger) Close(pos *guardian.InternalPosition, mark float64, reason
 	return t
 }
 
+func (l *PaperLedger) LoadClosed(trades []PaperTrade) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.trades = append([]PaperTrade(nil), trades...)
+	var maxID int64
+	for _, t := range trades {
+		if t.ID > maxID {
+			maxID = t.ID
+		}
+	}
+	l.nextID = maxID
+}
+
+func (l *PaperLedger) Cumulative() (net, fees float64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	for _, t := range l.trades {
+		net += t.NetPnL
+		fees += t.Fees
+	}
+	return net, fees
+}
+
 func (l *PaperLedger) ClosedTrades() []PaperTrade {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

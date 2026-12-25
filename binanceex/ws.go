@@ -36,6 +36,7 @@ type Kline struct {
 	Close     float64
 	Volume    float64
 	Closed    bool
+	OpenTime  time.Time
 	CloseTime time.Time
 }
 
@@ -168,9 +169,9 @@ func (m *WSManager) dispatch(msg []byte) {
 	}
 	if strings.Contains(stream, "@bookTicker") {
 		var e struct {
-			S string `json:"s"`
-			B string `json:"b"`
-			A string `json:"a"`
+			S  string `json:"s"`
+			B  string `json:"b"`
+			A  string `json:"a"`
 			Bq string `json:"B"`
 			Aq string `json:"A"`
 		}
@@ -186,13 +187,14 @@ func (m *WSManager) dispatch(msg []byte) {
 		var e struct {
 			S string `json:"s"`
 			K struct {
-				O string `json:"o"`
-				H string `json:"h"`
-				L string `json:"l"`
-				C string `json:"c"`
-				V string `json:"v"`
-				X bool   `json:"x"`
-				T int64  `json:"T"`
+				OpenTime  int64  `json:"t"`
+				CloseTime int64  `json:"T"`
+				O         string `json:"o"`
+				H         string `json:"h"`
+				L         string `json:"l"`
+				C         string `json:"c"`
+				V         string `json:"v"`
+				X         bool   `json:"x"`
 			} `json:"k"`
 		}
 		if json.Unmarshal(raw, &e) == nil && m.callbacks.OnKline != nil {
@@ -201,7 +203,8 @@ func (m *WSManager) dispatch(msg []byte) {
 				Open: ParseFloat(e.K.O), High: ParseFloat(e.K.H),
 				Low: ParseFloat(e.K.L), Close: ParseFloat(e.K.C),
 				Volume: ParseFloat(e.K.V), Closed: e.K.X,
-				CloseTime: time.UnixMilli(e.K.T),
+				OpenTime:  time.UnixMilli(e.K.OpenTime),
+				CloseTime: time.UnixMilli(e.K.CloseTime),
 			})
 		}
 	}

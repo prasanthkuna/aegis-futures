@@ -1,7 +1,3 @@
-const base =
-  process.env.NEXT_PUBLIC_API_BASE_URL ??
-  "https://staging-aegis-futures-utk2.encr.app";
-
 const TOKEN_KEY = "aegisAdminToken";
 
 export function getAdminToken(): string {
@@ -9,7 +5,7 @@ export function getAdminToken(): string {
     const local = window.localStorage.getItem(TOKEN_KEY);
     if (local && local.trim()) return local.trim();
   }
-  return (process.env.NEXT_PUBLIC_AEGIS_ADMIN_TOKEN ?? "").trim();
+  return "";
 }
 
 export function setAdminToken(token: string): void {
@@ -32,7 +28,7 @@ function authHeaders(): Record<string, string> {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${base}${path}`, {
+  const res = await fetch(`/api/aegis${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",

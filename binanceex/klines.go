@@ -20,10 +20,13 @@ type KlineBar struct {
 	Volume    float64
 }
 
-// FetchKlines5m loads historical 5m klines (newest `limit` bars, max 1500 per call).
-func (c *Client) FetchKlines5m(ctx context.Context, symbol string, limit int) ([]KlineBar, error) {
+// FetchKlines loads historical klines for interval (newest `limit` bars, max 1500 per call).
+func (c *Client) FetchKlines(ctx context.Context, symbol, interval string, limit int) ([]KlineBar, error) {
 	if c == nil {
 		return nil, fmt.Errorf("nil client")
+	}
+	if interval == "" {
+		interval = "5m"
 	}
 	if limit <= 0 {
 		limit = 500
@@ -33,7 +36,7 @@ func (c *Client) FetchKlines5m(ctx context.Context, symbol string, limit int) ([
 	}
 	p := url.Values{}
 	p.Set("symbol", symbol)
-	p.Set("interval", "5m")
+	p.Set("interval", interval)
 	p.Set("limit", strconv.Itoa(limit))
 	body, err := c.Get(ctx, "/fapi/v1/klines", false, p)
 	if err != nil {
@@ -61,6 +64,11 @@ func (c *Client) FetchKlines5m(ctx context.Context, symbol string, limit int) ([
 		})
 	}
 	return out, nil
+}
+
+// FetchKlines5m loads historical 5m klines (newest `limit` bars, max 1500 per call).
+func (c *Client) FetchKlines5m(ctx context.Context, symbol string, limit int) ([]KlineBar, error) {
+	return c.FetchKlines(ctx, symbol, "5m", limit)
 }
 
 // FetchKlines5mHistory pages backward until `bars` count or start time.

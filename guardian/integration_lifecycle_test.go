@@ -61,7 +61,7 @@ func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	_ = svc.FlattenAll(ctx)
+	_ = svc.FlattenOwned(ctx)
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatalf("isolated 5x ready: %v", err)
 	}
@@ -132,11 +132,11 @@ func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 	}
 	chk := g.Verify(ctx, pos)
 	if !chk.OK {
-		_ = svc.FlattenAll(ctx)
+		_ = svc.FlattenOwned(ctx)
 		t.Fatalf("guardian: %s", chk.Details)
 	}
 
-	if err := svc.FlattenAll(ctx); err != nil {
+	if err := svc.FlattenOwned(ctx); err != nil {
 		t.Fatalf("kill flatten: %v", err)
 	}
 	risks, err := c.PositionRisk(ctx, "BTCUSDT")
@@ -164,7 +164,7 @@ func TestTestnetGuardianNakedPositionWhenInternalNil(t *testing.T) {
 	g := New(c, svc)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	_ = svc.FlattenAll(ctx)
+	_ = svc.FlattenOwned(ctx)
 
 	bt, err := c.BookTicker(ctx, "BTCUSDT")
 	if err != nil {
@@ -178,14 +178,14 @@ func TestTestnetGuardianNakedPositionWhenInternalNil(t *testing.T) {
 	}
 	chk := g.Verify(ctx, nil)
 	if chk.OK {
-		_ = svc.FlattenAll(ctx)
-		t.Fatal("guardian should detect naked exchange position when internal openPos is nil")
+		_ = svc.FlattenOwned(ctx)
+		t.Fatal("guardian should detect naked Aegis-owned exchange position when internal openPos is nil")
 	}
 	if err := g.HandleFailure(ctx, nil, chk); err != nil {
 		t.Fatalf("auto flatten: %v", err)
 	}
 	_ = res
-	if err := svc.FlattenAll(ctx); err != nil {
+	if err := svc.FlattenOwned(ctx); err != nil {
 		t.Fatal(err)
 	}
 }

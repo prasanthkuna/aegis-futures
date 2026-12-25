@@ -30,17 +30,19 @@ func (h *AdminAuth) check() error {
 }
 
 type StatusResponse struct {
-	Status         string `json:"status"`
-	State          string `json:"state"`
-	TradingMode    string `json:"tradingMode"`
-	TradingEnabled bool   `json:"tradingEnabled"`
-	PaperMode      bool   `json:"paperMode"`
-	Paused         bool   `json:"paused"`
-	Armed          bool   `json:"armed"`
-	UniverseSize   int    `json:"universeSize"`
-	Testnet        bool   `json:"testnet"`
-	Env            string `json:"env"`
-	Aggressive     bool   `json:"aggressive"`
+	Status             string `json:"status"`
+	State              string `json:"state"`
+	TradingMode        string `json:"tradingMode"`
+	TradingEnabled     bool   `json:"tradingEnabled"`
+	PaperMode          bool   `json:"paperMode"`
+	Paused             bool   `json:"paused"`
+	Armed              bool   `json:"armed"`
+	UniverseSize       int    `json:"universeSize"`
+	Testnet            bool   `json:"testnet"`
+	Env                string `json:"env"`
+	Aggressive         bool   `json:"aggressive"`
+	LiveExecutionWired bool   `json:"liveExecutionWired"`
+	LiveOrderAttempts  uint64 `json:"liveOrderAttempts"`
 }
 
 type AccountHealthResponse struct {
@@ -63,15 +65,24 @@ func (s *Service) AccountHealth(ctx context.Context, h *AdminAuth) (*AccountHeal
 		TradingEnabled: tradingEnabled(),
 		HasAPIKeys:     hasBinanceKeys(),
 	}
+	if paperModeEnabled() {
+		live := config.Live.Get()
+		net, _, _, _ := s.rt.Ledger.CumulativeNetPnL(ctx, "paper")
+		out.OK = true
+		out.HasAPIKeys = false
+		out.TotalWalletBalance = live.ActiveCapitalUSD + net
+		out.AvailableBalance = out.TotalWalletBalance
+		return out, nil
+	}
 	if !out.HasAPIKeys {
 		out.Error = "missing keys: set BinanceAPIKey and BinanceAPISecret in Encore Cloud secrets"
 		return out, nil
 	}
-	if s.rt.Binance == nil {
-		out.Error = "binance client not initialized"
+	if s.rt.Execution == nil || s.rt.Execution.Client == nil {
+		out.Error = "binance execution client not initialized"
 		return out, nil
 	}
-	acct, err := s.rt.Binance.Account(ctx)
+	acct, err := s.rt.Execution.Client.Account(ctx)
 	if err != nil {
 		out.Error = err.Error()
 		return out, nil
@@ -92,12 +103,19 @@ func (s *Service) Status(ctx context.Context) (*StatusResponse, error) {
 	snap := s.rt.Risk.Get()
 	return &StatusResponse{
 		Status: "ok", State: string(s.rt.State()),
-		TradingMode: config.Live.Get().TradingMode,
+		TradingMode:    config.Live.Get().TradingMode,
 		TradingEnabled: tradingEnabled(), PaperMode: paperModeEnabled(),
 		Paused: snap.Paused, Armed: s.botArmed(),
 		UniverseSize: len(s.rt.Universe.ActiveSymbols()),
-		Testnet: useTestnet(), Env: aegisEnv(),
-		Aggressive: config.IsCoreSwingAggressive(),
+		Testnet:      useTestnet(), Env: aegisEnv(),
+		Aggressive:         config.IsCoreSwingAggressive(),
+		LiveExecutionWired: s.rt.Execution != nil && s.rt.Execution.Client != nil,
+		LiveOrderAttempts: func() uint64 {
+			if s.rt.Execution == nil {
+				return 0
+			}
+			return s.rt.Execution.LiveOrderAttempts()
+		}(),
 	}, nil
 }
 
@@ -115,35 +133,37 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 
 	if paperModeEnabled() && s.rt.PaperLedger() != nil {
 		pl := s.rt.PaperLedger()
-		today, week, fees := pl.RealizedSummary(now)
+		today, week, _ := pl.RealizedSummary(now)
+		cum, cumFees := pl.Cumulative()
+		if dbNet, dbFees, _, err := s.rt.Ledger.CumulativeNetPnL(ctx, "paper"); err == nil {
+			cum = dbNet
+			cumFees = dbFees
+		}
 		sum.Mode = "paper"
 		sum.TodayPnL = today
 		sum.WeeklyPnL = week
-		sum.RealizedPnL = week
-		sum.NetPnLAfterFees = week
-		sum.FeesPaid = fees
-		sum.AccountBalance = live.ActiveCapitalUSD + week
+		sum.RealizedPnL = cum
+		sum.NetPnLAfterFees = cum
+		sum.FeesPaid = cumFees
+		sum.AccountBalance = live.ActiveCapitalUSD + cum
 		sum.AvailableMargin = sum.AccountBalance
 		sum.CurrentDrawdown = pl.MaxDrawdown()
 	} else {
-		today, week, fees, _ := s.rt.Ledger.RealizedPnLSummary(ctx)
+		today, week, _, _ := s.rt.Ledger.RealizedPnLSummaryMode(ctx, "live")
+		cum, cumFees, funding, _ := s.rt.Ledger.CumulativeNetPnL(ctx, "live")
 		sum.Mode = "live"
-		sum.RealizedPnL = week
-		sum.NetPnLAfterFees = week - fees
+		sum.RealizedPnL = cum
+		sum.NetPnLAfterFees = cum
 		sum.TodayPnL = today
 		sum.WeeklyPnL = week
-		sum.FeesPaid = fees
-		if s.rt.Binance != nil {
-			if acct, err := s.rt.Binance.Account(ctx); err == nil {
+		sum.FeesPaid = cumFees
+		sum.FundingPaid = funding
+		if s.rt.Execution != nil && s.rt.Execution.Client != nil {
+			if acct, err := s.rt.Execution.Client.Account(ctx); err == nil {
 				sum.AccountBalance = binanceex.ParseFloat(acct.TotalWalletBalance)
 				sum.AvailableMargin = binanceex.ParseFloat(acct.AvailableBalance)
 			}
 		}
-		var fundingPaid float64
-		_ = db.QueryRow(ctx, `
-			SELECT COALESCE(SUM(funding), 0) FROM trades WHERE exit_time IS NOT NULL
-		`).Scan(&fundingPaid)
-		sum.FundingPaid = fundingPaid
 		sum.CurrentDrawdown = s.maxDrawdown(ctx)
 	}
 
@@ -623,6 +643,50 @@ func (s *Service) CurrentConfig(ctx context.Context) (*ConfigResponse, error) {
 	return &c, err
 }
 
+type configAuditPayload struct {
+	ActiveCapitalUsd  *float64 `json:"activeCapitalUsd,omitempty"`
+	RiskPerTradeUsd   *float64 `json:"riskPerTradeUsd,omitempty"`
+	MinTradeScore     *float64 `json:"minTradeScore,omitempty"`
+	MaxTradesPerDay   *int     `json:"maxTradesPerDay,omitempty"`
+	DailyHardStopUsd  *float64 `json:"dailyHardStopUsd,omitempty"`
+	WeeklyHardStopUsd *float64 `json:"weeklyHardStopUsd,omitempty"`
+	MaxLeverage       *int     `json:"maxLeverage,omitempty"`
+	MarginType        *string  `json:"marginType,omitempty"`
+}
+
+func redactConfigAudit(req *UpdateConfigRequest) configAuditPayload {
+	if req == nil {
+		return configAuditPayload{}
+	}
+	return configAuditPayload{
+		ActiveCapitalUsd:  req.ActiveCapitalUsd,
+		RiskPerTradeUsd:   req.RiskPerTradeUsd,
+		MinTradeScore:     req.MinTradeScore,
+		MaxTradesPerDay:   req.MaxTradesPerDay,
+		DailyHardStopUsd:  req.DailyHardStopUsd,
+		WeeklyHardStopUsd: req.WeeklyHardStopUsd,
+		MaxLeverage:       req.MaxLeverage,
+		MarginType:        req.MarginType,
+	}
+}
+
+type ConfigAuditResponse struct {
+	Payload json.RawMessage `json:"payload"`
+}
+
+//encore:api public method=GET path=/config/audit
+func (s *Service) ConfigAudit(ctx context.Context, h *AdminAuth) (*ConfigAuditResponse, error) {
+	if err := h.check(); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	err := db.QueryRow(ctx, `SELECT payload FROM config_versions ORDER BY id DESC LIMIT 1`).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	return &ConfigAuditResponse{Payload: raw}, nil
+}
+
 type UpdateConfigRequest struct {
 	ActiveCapitalUsd  *float64 `json:"activeCapitalUsd,omitempty"`
 	RiskPerTradeUsd   *float64 `json:"riskPerTradeUsd,omitempty"`
@@ -710,7 +774,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 			return nil, err
 		}
 	}
-	payload, err := json.Marshal(req)
+	payload, err := json.Marshal(redactConfigAudit(req))
 	if err != nil {
 		return nil, err
 	}

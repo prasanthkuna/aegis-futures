@@ -137,12 +137,13 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 	}
 
 	if pos == nil {
-		if len(live) == 0 {
+		ownedLive := g.ownedLivePositions(live, orders)
+		if len(ownedLive) == 0 {
 			return CheckResult{OK: true, Details: "flat"}
 		}
 		return CheckResult{
-			OK: false, Details: fmt.Sprintf("naked_exchange_position %s amt=%s", live[0].Symbol, live[0].PositionAmt),
-			Action: "emergency_close", Symbol: live[0].Symbol,
+			OK: false, Details: fmt.Sprintf("naked_exchange_position %s amt=%s", ownedLive[0].Symbol, ownedLive[0].PositionAmt),
+			Action: "emergency_close", Symbol: ownedLive[0].Symbol,
 		}
 	}
 
@@ -173,6 +174,27 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 	return CheckResult{OK: true, Details: "ok", Symbol: pos.Symbol}
 }
 
+func (g *Service) ownedLivePositions(live []binanceex.PositionRisk, orders []binanceex.OrderResponse) []binanceex.PositionRisk {
+	owned := map[string]bool{}
+	if g.Execution != nil {
+		for _, sym := range g.Execution.OwnedSymbols() {
+			owned[sym] = true
+		}
+	}
+	for _, o := range orders {
+		if execution.IsAegisClientOrderID(o.ClientOrderID) {
+			owned[o.Symbol] = true
+		}
+	}
+	var out []binanceex.PositionRisk
+	for _, r := range live {
+		if owned[r.Symbol] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res CheckResult) error {
 	if g.Execution == nil {
 		return nil
@@ -181,7 +203,7 @@ func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res 
 		if pos != nil {
 			return g.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, remaining(pos))
 		}
-		if res.Symbol != "" && g.Client != nil {
+		if res.Symbol != "" && g.Execution.Owns(res.Symbol) && g.Client != nil {
 			risks, err := g.Client.PositionRisk(ctx, res.Symbol)
 			if err != nil {
 				return err
@@ -195,10 +217,11 @@ func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res 
 				if amt < 0 {
 					side = model.SideShort
 				}
-				return g.Execution.EmergencyFlatten(ctx, r.Symbol, side, math.Abs(amt))
+				qty := math.Abs(amt)
+				return g.Execution.EmergencyFlatten(ctx, r.Symbol, side, qty)
 			}
 		}
-		return g.Execution.FlattenAll(ctx)
+		return g.Execution.FlattenOwned(ctx)
 	}
 	return nil
 }

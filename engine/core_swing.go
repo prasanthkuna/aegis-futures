@@ -130,12 +130,12 @@ func (rt *Runtime) publishCoreSwingRank(ctx context.Context, now time.Time, canT
 		Floor:    0,
 		Session: model.SessionCockpit{
 			Session: "CORE_1H", Floor: 0,
-			TradesToday: rt.Risk.Get().TradesToday,
+			TradesToday:     rt.Risk.Get().TradesToday,
 			MaxTradesPerDay: live.MaxTradesPerDay,
 			MinTradesPerDay: 0,
-			TargetTrades: live.TargetTradesPerDay,
+			TargetTrades:    live.TargetTradesPerDay,
 			ActivePlaybooks: []string{"S4_SQUEEZE_LIBERAL", "S11_EMA_TREND_STRICT"},
-			Armed: canTrade, TradingEnabled: rt.Risk.Get().TradingEnabled,
+			Armed:           canTrade, TradingEnabled: rt.Risk.Get().TradingEnabled,
 			RegimeLabel: "CORE_SWING",
 			SignalCount: len(signals),
 		},
@@ -235,7 +235,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		rt.SetState(ctx, model.StateEntryPending, sig.Symbol)
 		rt.SetState(ctx, model.StateEntryFilled, sig.Symbol)
 		pos := &guardian.InternalPosition{
-			ID: 1, Symbol: sig.Symbol, Side: side,
+			Symbol: sig.Symbol, Side: side,
 			Quantity: qty, RemainingQty: qty,
 			EntryPrice: entry, StopPrice: stop, TakeProfitPrice: tp,
 			HasStop: true, EntryTime: time.Now().UnixMilli(),
@@ -276,7 +276,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		Quantity: result.FilledQty, RemainingQty: result.FilledQty,
 		EntryPrice: result.FilledPx, StopPrice: stop, TakeProfitPrice: tp,
 		EntryTime: time.Now().UnixMilli(),
-		Playbook: sig.Playbook, StrengthAtEntry: 100, Session: "CORE_1H",
+		Playbook:  sig.Playbook, StrengthAtEntry: 100, Session: "CORE_1H",
 		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
 		TargetRR: spec.TargetRR, MaxHoldHours: float64(config.CoreSwingMaxHoldHrs),
 	}
@@ -336,7 +336,7 @@ func (rt *Runtime) closePaperCoreSwing(ctx context.Context, pos *guardian.Intern
 		return
 	}
 	t := rt.paper.Close(pos, mark, act.Reason)
-	rt.Risk.RecordClosePnL(t.NetPnL)
+	rt.persistPaperClose(ctx, pos, t)
 	rt.setOpenPos(nil)
 	rt.persistControl(ctx)
 	rt.SetState(ctx, model.StateScanning, act.Reason)

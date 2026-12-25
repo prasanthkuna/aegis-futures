@@ -36,6 +36,12 @@ type OpenPosition struct {
 	Fees            float64
 	Unprotected     bool
 	OpenedAt        time.Time
+	ExitPrice       float64
+	RealizedPnL     float64
+	ExitFees        float64
+	ExitReason      string
+	Funding         float64
+	ClosedAt        time.Time
 }
 
 type ClosedTrade struct {
@@ -55,6 +61,7 @@ type ClosedTrade struct {
 	Playbook   string
 	Session    string
 	Mode       string
+	Funding    float64
 }
 
 func (s *Store) InsertRiskEvent(ctx context.Context, severity, typ, symbol, message, action string) error {
@@ -100,16 +107,48 @@ func (s *Store) LogState(ctx context.Context, runID int64, from, to, reason stri
 }
 
 func (s *Store) RealizedPnLSummary(ctx context.Context) (today, week, fees float64, err error) {
+	return s.RealizedPnLSummaryMode(ctx, "")
+}
+
+func (s *Store) RealizedPnLSummaryMode(ctx context.Context, mode string) (today, week, fees float64, err error) {
 	if s == nil || s.db == nil {
 		return 0, 0, 0, nil
+	}
+	if mode == "" {
+		err = s.db.QueryRow(ctx, `
+			SELECT
+				COALESCE(SUM(net_pnl) FILTER (WHERE exit_time >= date_trunc('day', NOW() AT TIME ZONE 'UTC')), 0),
+				COALESCE(SUM(net_pnl) FILTER (WHERE exit_time >= date_trunc('week', NOW() AT TIME ZONE 'UTC')), 0),
+				COALESCE(SUM(fees), 0)
+			FROM trades WHERE exit_time IS NOT NULL
+		`).Scan(&today, &week, &fees)
+		return
 	}
 	err = s.db.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(net_pnl) FILTER (WHERE exit_time >= date_trunc('day', NOW() AT TIME ZONE 'UTC')), 0),
 			COALESCE(SUM(net_pnl) FILTER (WHERE exit_time >= date_trunc('week', NOW() AT TIME ZONE 'UTC')), 0),
 			COALESCE(SUM(fees), 0)
-		FROM trades WHERE exit_time IS NOT NULL
-	`).Scan(&today, &week, &fees)
+		FROM trades WHERE exit_time IS NOT NULL AND mode = $1
+	`, mode).Scan(&today, &week, &fees)
+	return
+}
+
+func (s *Store) CumulativeNetPnL(ctx context.Context, mode string) (net, fees, funding float64, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, 0, nil
+	}
+	if mode == "" {
+		err = s.db.QueryRow(ctx, `
+			SELECT COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0)
+			FROM trades WHERE exit_time IS NOT NULL
+		`).Scan(&net, &fees, &funding)
+		return
+	}
+	err = s.db.QueryRow(ctx, `
+		SELECT COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0)
+		FROM trades WHERE exit_time IS NOT NULL AND mode = $1
+	`, mode).Scan(&net, &fees, &funding)
 	return
 }
 
@@ -184,20 +223,34 @@ func (s *Store) SaveOpenPosition(ctx context.Context, p OpenPosition) (int64, er
 }
 
 func (s *Store) LoadOpenPosition(ctx context.Context) (*OpenPosition, error) {
+	return s.loadOpenPosition(ctx, nil)
+}
+
+func (s *Store) LoadOpenPositionForMode(ctx context.Context, paper bool) (*OpenPosition, error) {
+	return s.loadOpenPosition(ctx, &paper)
+}
+
+func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPosition, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
 	var p OpenPosition
 	var rem sql.NullFloat64
 	var stopID, tpID sql.NullInt64
-	err := s.db.QueryRow(ctx, `
+	var playbook sql.NullString
+	query := `
 		SELECT id, symbol, side, quantity, remaining_qty, entry_price, leverage, stop_price, take_profit_price,
 			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected, opened_at
 		FROM positions
-		WHERE status IN ('open', 'unprotected', 'flattening')
-		ORDER BY opened_at DESC LIMIT 1
-	`).Scan(&p.ID, &p.Symbol, &p.Side, &p.Quantity, &rem, &p.EntryPrice, &p.Leverage, &p.StopPrice, &p.TakeProfitPrice,
-		&p.Status, &p.HasStop, &stopID, &tpID, &p.Playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt)
+		WHERE status IN ('open', 'unprotected', 'flattening')`
+	args := []any{}
+	if paper != nil {
+		query += ` AND paper = $1`
+		args = append(args, *paper)
+	}
+	query += ` ORDER BY opened_at DESC LIMIT 1`
+	err := s.db.QueryRow(ctx, query, args...).Scan(&p.ID, &p.Symbol, &p.Side, &p.Quantity, &rem, &p.EntryPrice, &p.Leverage, &p.StopPrice, &p.TakeProfitPrice,
+		&p.Status, &p.HasStop, &stopID, &tpID, &playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -215,10 +268,17 @@ func (s *Store) LoadOpenPosition(ctx context.Context) (*OpenPosition, error) {
 	if tpID.Valid {
 		p.TPOrderID = tpID.Int64
 	}
+	if playbook.Valid {
+		p.Playbook = playbook.String
+	}
 	return &p, nil
 }
 
 func (s *Store) ClosePosition(ctx context.Context, id int64, status string) error {
+	return s.ClosePositionDetailed(ctx, id, status, 0, 0, 0, 0, "")
+}
+
+func (s *Store) ClosePositionDetailed(ctx context.Context, id int64, status string, exitPx, realized, fees, funding float64, reason string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
@@ -226,8 +286,11 @@ func (s *Store) ClosePosition(ctx context.Context, id int64, status string) erro
 		status = "closed"
 	}
 	return s.db.Exec(ctx, `
-		UPDATE positions SET status=$2, closed_at=NOW(), remaining_qty=0 WHERE id=$1
-	`, id, status)
+		UPDATE positions SET
+			status=$2, closed_at=NOW(), remaining_qty=0,
+			exit_price=$3, realized_pnl=$4, exit_fees=$5, exit_reason=$6, funding=$7, fees=COALESCE(fees,0)+$5
+		WHERE id=$1
+	`, id, status, exitPx, realized, fees, reason, funding)
 }
 
 func (s *Store) InsertOrder(ctx context.Context, symbol, side, orderType, clientID string, exchangeID int64, price, qty float64, status string, reduceOnly bool) error {
@@ -235,9 +298,66 @@ func (s *Store) InsertOrder(ctx context.Context, symbol, side, orderType, client
 		return nil
 	}
 	return s.db.Exec(ctx, `
-		INSERT INTO orders (symbol, side, order_type, client_order_id, exchange_order_id, price, quantity, status, reduce_only)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-	`, symbol, side, orderType, clientID, exchangeID, price, qty, status, reduceOnly)
+		INSERT INTO orders (symbol, side, order_type, client_order_id, exchange_order_id, price, quantity, status, reduce_only, intent_state)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	`, symbol, side, orderType, clientID, exchangeID, price, qty, status, reduceOnly, status)
+}
+
+func (s *Store) UpdateOrderOutcome(ctx context.Context, clientID, status, intentState string, exchangeID int64, avgPx, filledQty, fees float64) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Exec(ctx, `
+		UPDATE orders SET status=$2, intent_state=$3, exchange_order_id=$4, avg_price=$5, executed_qty=$6, fees=$7, updated_at=NOW()
+		WHERE client_order_id=$1
+	`, clientID, status, intentState, exchangeID, avgPx, filledQty, fees)
+}
+
+func (s *Store) LookupUnresolvedOrder(ctx context.Context, symbol string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	var clientID string
+	err := s.db.QueryRow(ctx, `
+		SELECT client_order_id FROM orders
+		WHERE symbol=$1 AND intent_state IN ('PENDING', 'UNKNOWN')
+		ORDER BY created_at DESC LIMIT 1
+	`, symbol).Scan(&clientID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return clientID, err
+}
+
+func (s *Store) LoadClosedTrades(ctx context.Context, mode string) ([]ClosedTrade, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
+			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, COALESCE(entry_reason,''), COALESCE(session,''), mode
+		FROM trades
+		WHERE exit_time IS NOT NULL AND ($1 = '' OR mode = $1)
+		ORDER BY exit_time ASC
+	`, mode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClosedTrade
+	for rows.Next() {
+		var t ClosedTrade
+		var exitPx sql.NullFloat64
+		if err := rows.Scan(&t.Symbol, &t.Side, &t.EntryTime, &t.ExitTime, &t.EntryPrice, &exitPx, &t.Quantity, &t.Leverage,
+			&t.GrossPnL, &t.Fees, &t.Funding, &t.NetPnL, &t.RMultiple, &t.ExitReason, &t.Playbook, &t.Session, &t.Mode); err != nil {
+			return nil, err
+		}
+		if exitPx.Valid {
+			t.ExitPrice = exitPx.Float64
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) InsertFill(ctx context.Context, symbol string, price, qty, commission float64) error {
@@ -260,14 +380,15 @@ func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 	if err := s.db.Exec(ctx, `
 		INSERT INTO trades (
 			mode, symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
-			gross_pnl, fees, net_pnl, r_multiple, exit_reason, entry_reason, session
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
-		t.GrossPnL, t.Fees, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session); err != nil {
+		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session); err != nil {
 		return err
 	}
+	source := t.Mode + "_close"
 	return s.db.Exec(ctx, `
-		INSERT INTO pnl_ledger (gross_pnl, commission, net_pnl, realized_pnl, source)
-		VALUES ($1,$2,$3,$4,'live_close')
-	`, t.GrossPnL, t.Fees, t.NetPnL, t.NetPnL)
+		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source)
+		VALUES ($1,$2,$3,$4,$5,$6)
+	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source)
 }
