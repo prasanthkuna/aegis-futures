@@ -158,6 +158,10 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 		TradingEnabled       bool   `json:"tradingEnabled"`
 		LiveExecutionWired   bool   `json:"liveExecutionWired"`
 		LiveOrderAttempts    uint64 `json:"liveOrderAttempts"`
+		ADL                  struct {
+			Available bool   `json:"available"`
+			Reason    string `json:"reason"`
+		} `json:"adl"`
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
 		t.Fatal(err)
@@ -167,6 +171,9 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 	}
 	if st.LiveExecutionWired {
 		t.Fatal("paper mode wired a live execution client")
+	}
+	if st.ADL.Available || st.ADL.Reason == "" {
+		t.Fatalf("paper mode must report ADL unavailable with a reason, status=%s", string(b))
 	}
 
 	_, _ = doJSON(t, http.MethodPost, "/bot/kill", token, "")
