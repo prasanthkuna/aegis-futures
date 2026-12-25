@@ -131,7 +131,7 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause"}
 	}
 	live := nonZeroPositions(risks)
-	orders, err := g.Client.OpenOrders(ctx, "")
+	orders, err := g.Client.OpenOrdersAndAlgo(ctx, "")
 	if err != nil {
 		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause"}
 	}

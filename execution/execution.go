@@ -259,6 +259,30 @@ func (s *Service) placeOrder(ctx context.Context, p url.Values) (*binanceex.Orde
 	return s.Client.PlaceOrder(ctx, p)
 }
 
+func (s *Service) placeAlgoOrder(ctx context.Context, p url.Values) (*binanceex.AlgoOrderResponse, error) {
+	if s.Client == nil {
+		return nil, fmt.Errorf("binance execution client not configured")
+	}
+	s.liveN.Add(1)
+	return s.Client.PlaceAlgoOrder(ctx, p)
+}
+
+// metadataContext lets pre-submission work (exchangeInfo, filters, book ticker)
+// finish even when the caller applied a tight deadline meant for order POST.
+func metadataContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	needDetached := ctx.Err() != nil
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 3*time.Second {
+		needDetached = true
+	}
+	if !needDetached {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+}
+
 func (s *Service) journalIntent(symbol, side, typ, clientID string, px, qty float64, reduceOnly bool) {
 	if s.Journal == nil {
 		return
@@ -277,7 +301,9 @@ func (s *Service) journalOutcome(clientID, status, intent string, exchID int64, 
 // unknown/timeout outcomes via GET /fapi/v1/order. Once submission may have
 // occurred the state is UNKNOWN: never mint a new client order ID or retry.
 func (s *Service) PlaceEntry(ctx context.Context, req EntryRequest) (*EntryResult, error) {
-	if err := s.EnsureReady(ctx, req.Symbol); err != nil {
+	metaCtx, cancelMeta := metadataContext(ctx)
+	defer cancelMeta()
+	if err := s.EnsureReady(metaCtx, req.Symbol); err != nil {
 		return nil, err
 	}
 	f, err := s.filters(req.Symbol)
@@ -285,7 +311,7 @@ func (s *Service) PlaceEntry(ctx context.Context, req EntryRequest) (*EntryResul
 		return nil, err
 	}
 	px := req.LimitPrice
-	if bt, err := s.Client.BookTicker(ctx, req.Symbol); err == nil {
+	if bt, err := s.Client.BookTicker(metaCtx, req.Symbol); err == nil {
 		px = marketablePrice(req.Side, binanceex.ParseFloat(bt.BidPrice), binanceex.ParseFloat(bt.AskPrice), req.LimitPrice)
 	}
 	qtyStr, pxStr, qty, price, err := binanceex.NormalizeOrderQtyPrice(f, req.Quantity, px, false)
@@ -545,6 +571,19 @@ func (s *Service) resultFromOrder(ctx context.Context, symbol string, ord *binan
 	return res
 }
 
+func (s *Service) queryAlgoOrder(ctx context.Context, clientID string, algoID int64) (*binanceex.AlgoOrderResponse, error) {
+	var last error
+	for i := 0; i < 5; i++ {
+		ord, err := s.Client.GetAlgoOrder(ctx, clientID, algoID)
+		if err == nil {
+			return ord, nil
+		}
+		last = err
+		time.Sleep(config.FillPollInterval)
+	}
+	return nil, last
+}
+
 func (s *Service) placeProtective(ctx context.Context, symbol string, side model.Side, qty, stopPrice float64, typ, prefix string) (int64, error) {
 	f, err := s.filters(symbol)
 	if err != nil {
@@ -561,21 +600,23 @@ func (s *Service) placeProtective(ctx context.Context, symbol string, side model
 	clientID := s.nextClientOrderID(prefix, symbol)
 	s.journalIntent(symbol, closeSide(side), typ, clientID, stopPrice, qty, true)
 	p := url.Values{}
+	p.Set("algoType", "CONDITIONAL")
 	p.Set("symbol", symbol)
 	p.Set("side", closeSide(side))
 	p.Set("type", typ)
-	p.Set("stopPrice", pxStr)
+	p.Set("triggerPrice", pxStr)
 	p.Set("closePosition", "false")
 	p.Set("quantity", qtyStr)
 	p.Set("reduceOnly", "true")
 	p.Set("workingType", "MARK_PRICE")
-	p.Set("newClientOrderId", clientID)
-	resp, err := s.placeOrder(ctx, p)
+	p.Set("clientAlgoId", clientID)
+	p.Set("newOrderRespType", "RESULT")
+	resp, err := s.placeAlgoOrder(ctx, p)
 	if err != nil {
-		q, qerr := s.queryOrder(ctx, symbol, clientID, 0)
-		if qerr == nil && q.OrderID > 0 {
-			s.journalOutcome(clientID, q.Status, StateOpen, q.OrderID, stopPrice, 0, 0)
-			return q.OrderID, nil
+		q, qerr := s.queryAlgoOrder(ctx, clientID, 0)
+		if qerr == nil && q.AlgoID > 0 {
+			s.journalOutcome(clientID, q.AlgoStatus, StateOpen, q.AlgoID, stopPrice, 0, 0)
+			return q.AlgoID, nil
 		}
 		if binanceex.IsDefiniteReject(err) {
 			s.journalOutcome(clientID, StateFailed, StateFailed, 0, 0, 0, 0)
@@ -584,8 +625,16 @@ func (s *Service) placeProtective(ctx context.Context, symbol string, side model
 		s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
 		return 0, &UnknownError{ClientOrderID: clientID, Symbol: symbol, Cause: err}
 	}
-	s.journalOutcome(clientID, resp.Status, StateOpen, resp.OrderID, stopPrice, 0, 0)
-	return resp.OrderID, nil
+	if resp == nil || resp.AlgoID <= 0 {
+		s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+		return 0, &UnknownError{ClientOrderID: clientID, Symbol: symbol, Cause: fmt.Errorf("algo order response missing algoId")}
+	}
+	status := resp.AlgoStatus
+	if status == "" {
+		status = StateOpen
+	}
+	s.journalOutcome(clientID, status, StateOpen, resp.AlgoID, stopPrice, 0, 0)
+	return resp.AlgoID, nil
 }
 
 func (s *Service) PlaceStopMarket(ctx context.Context, symbol string, side model.Side, qty, stopPrice float64) (int64, error) {
@@ -594,6 +643,36 @@ func (s *Service) PlaceStopMarket(ctx context.Context, symbol string, side model
 
 func (s *Service) PlaceTakeProfit(ctx context.Context, symbol string, side model.Side, qty, tpPrice float64) (int64, error) {
 	return s.placeProtective(ctx, symbol, side, qty, tpPrice, "TAKE_PROFIT_MARKET", PrefixTP)
+}
+
+func isProtectiveType(typ string, reduceOnly, closePosition bool) bool {
+	t := strings.ToUpper(typ)
+	return t == "STOP_MARKET" || t == "TAKE_PROFIT_MARKET" || t == "STOP" || t == "TAKE_PROFIT" || t == "TRAILING_STOP_MARKET" || reduceOnly || closePosition
+}
+
+func (s *Service) cancelOwnedAlgoOrders(ctx context.Context, symbol string, protectiveOnly bool) error {
+	algos, err := s.Client.OpenAlgoOrders(ctx, symbol)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, o := range algos {
+		if symbol != "" && o.Symbol != symbol {
+			continue
+		}
+		if !IsAegisClientOrderID(o.ClientAlgoID) {
+			continue
+		}
+		if protectiveOnly && !isProtectiveType(o.EffectiveType(), o.ReduceOnly, o.ClosePosition) {
+			continue
+		}
+		if err := s.Client.CancelAlgoOrder(ctx, o.AlgoID); err != nil && first == nil {
+			if !binanceex.IsOrderNotFound(err) && !binanceex.IsCancelRejected(err) {
+				first = err
+			}
+		}
+	}
+	return first
 }
 
 func (s *Service) CancelProtectiveOrders(ctx context.Context, symbol string) error {
@@ -609,12 +688,14 @@ func (s *Service) CancelProtectiveOrders(ctx context.Context, symbol string) err
 		if !IsAegisClientOrderID(o.ClientOrderID) {
 			continue
 		}
-		typ := strings.ToUpper(o.Type)
-		if typ == "STOP_MARKET" || typ == "TAKE_PROFIT_MARKET" || typ == "STOP" || typ == "TAKE_PROFIT" || o.ReduceOnly {
+		if isProtectiveType(o.Type, o.ReduceOnly, o.ClosePosition) {
 			if err := s.Client.CancelOrder(ctx, symbol, o.OrderID); err != nil && first == nil {
 				first = err
 			}
 		}
+	}
+	if err := s.cancelOwnedAlgoOrders(ctx, symbol, true); err != nil && first == nil {
+		first = err
 	}
 	return first
 }
@@ -638,6 +719,9 @@ func (s *Service) CancelOwnedOrders(ctx context.Context, symbol string) error {
 		if err := s.Client.CancelOrder(ctx, o.Symbol, o.OrderID); err != nil && first == nil {
 			first = err
 		}
+	}
+	if err := s.cancelOwnedAlgoOrders(ctx, symbol, false); err != nil && first == nil {
+		first = err
 	}
 	return first
 }
@@ -749,6 +833,10 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	algos, err := s.Client.OpenAlgoOrders(ctx, "")
+	if err != nil {
+		return err
+	}
 	owned := map[string]bool{}
 	for _, sym := range s.OwnedSymbols() {
 		owned[sym] = true
@@ -757,6 +845,12 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 		if IsAegisClientOrderID(o.ClientOrderID) {
 			owned[o.Symbol] = true
 			_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
+		}
+	}
+	for _, o := range algos {
+		if IsAegisClientOrderID(o.ClientAlgoID) {
+			owned[o.Symbol] = true
+			_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
 		}
 	}
 	deadline := time.Now().Add(config.FlattenTimeout)
@@ -780,11 +874,18 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 			_ = s.EmergencyFlatten(ctx, sym, liveSide, qty)
 		}
 		open, _ := s.Client.OpenOrders(ctx, "")
+		openAlgo, _ := s.Client.OpenAlgoOrders(ctx, "")
 		aegisLeft := 0
 		for _, o := range open {
 			if IsAegisClientOrderID(o.ClientOrderID) {
 				aegisLeft++
 				_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
+			}
+		}
+		for _, o := range openAlgo {
+			if IsAegisClientOrderID(o.ClientAlgoID) {
+				aegisLeft++
+				_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
 			}
 		}
 		if left == 0 && aegisLeft == 0 {

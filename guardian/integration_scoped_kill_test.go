@@ -35,10 +35,14 @@ func TestScopedKillLeavesUnrelatedOrdersAndPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 	farPx := bid * 0.5
-	qty := microQty(t, c, bid)
-	qtyStr, pxStr, _, _, err := binanceex.NormalizeOrderQtyPrice(f, qty, farPx, false)
+	unrelatedQty := microQty(t, c, farPx)
+	qtyStr, pxStr, _, pxOut, err := binanceex.NormalizeOrderQtyPrice(f, unrelatedQty, farPx, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if pxOut*binanceex.ParseFloat(qtyStr) < binanceex.ParseFloat(f.MinNotional) {
+		t.Fatalf("unrelated resting order notional %.8f below minNotional %s at limit %s qty %s",
+			pxOut*binanceex.ParseFloat(qtyStr), f.MinNotional, pxStr, qtyStr)
 	}
 	unrelatedID := fmt.Sprintf("manual_%d", time.Now().UnixMilli())
 	p := url.Values{}
@@ -55,6 +59,7 @@ func TestScopedKillLeavesUnrelatedOrdersAndPositions(t *testing.T) {
 	}
 
 	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
+	qty := microQty(t, c, last)
 	res, err := svc.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: qty, LimitPrice: last})
 	if err != nil {
 		_, _ = c.GetOrder(ctx, "BTCUSDT", unrelatedID, unrelated.OrderID)
