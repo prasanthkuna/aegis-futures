@@ -30,10 +30,13 @@ type Service struct {
 
 func initService() (*Service, error) {
 	hub := market.NewHub()
-	net := binanceex.NetworkForTestnet(useTestnet())
+	net := binanceex.ResolveNetwork(context.Background(), useTestnet())
 	var bc *binanceex.Client
 	if hasBinanceKeys() {
-		bc = binanceex.NewClient(binanceAPIKey(), binanceAPISecret(), useTestnet())
+		bc = binanceex.NewClientWithNetwork(binanceAPIKey(), binanceAPISecret(), net)
+		if err := bc.LoadExchangeFilters(context.Background()); err != nil {
+			log.Printf("exchangeInfo load: %v", err)
+		}
 	}
 	uni := universe.NewManager(hub, bc)
 	r := risk.NewEngine()

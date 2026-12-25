@@ -1,0 +1,374 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"math"
+	"time"
+
+	"encore.app/binanceex"
+	"encore.app/config"
+	"encore.app/execution"
+	"encore.app/guardian"
+	"encore.app/ledger"
+	"encore.app/model"
+)
+
+func (rt *Runtime) persistControl(ctx context.Context) {
+	if rt.Ledger == nil || rt.Risk == nil {
+		return
+	}
+	if err := rt.Ledger.SaveControl(ctx, rt.Risk.Get()); err != nil {
+		log.Printf("persist control: %v", err)
+	}
+}
+
+func (rt *Runtime) persistPosition(ctx context.Context, pos *guardian.InternalPosition) {
+	if rt.Ledger == nil || pos == nil {
+		return
+	}
+	status := pos.Status
+	if status == "" {
+		status = "open"
+	}
+	id, err := rt.Ledger.SaveOpenPosition(ctx, ledger.OpenPosition{
+		ID: pos.ID, Symbol: pos.Symbol, Side: string(pos.Side),
+		Quantity: pos.Quantity, RemainingQty: pos.RemainingQty, EntryPrice: pos.EntryPrice,
+		Leverage: config.Live.Get().MaxLeverage, StopPrice: pos.StopPrice, TakeProfitPrice: pos.TakeProfitPrice,
+		Status: status, HasStop: pos.HasStop, StopOrderID: pos.StopOrderID, TPOrderID: pos.TPOrderID,
+		Playbook: pos.Playbook, Paper: pos.Paper, RiskUSD: pos.RiskUSD, Fees: pos.Fees, Unprotected: pos.Unprotected,
+	})
+	if err != nil {
+		log.Printf("persist position: %v", err)
+		return
+	}
+	if pos.ID == 0 {
+		pos.ID = id
+	}
+}
+
+func (rt *Runtime) setOpenPos(pos *guardian.InternalPosition) {
+	rt.mu.Lock()
+	rt.openPos = pos
+	rt.mu.Unlock()
+	if pos != nil {
+		rt.Risk.SetOpenPositions(1)
+	} else {
+		rt.Risk.SetOpenPositions(0)
+	}
+}
+
+func signedQty(pos *guardian.InternalPosition) float64 {
+	if pos == nil {
+		return 0
+	}
+	q := pos.RemainingQty
+	if q <= 0 {
+		q = pos.Quantity
+	}
+	if pos.Side == model.SideShort {
+		return -q
+	}
+	return q
+}
+
+func (rt *Runtime) exchangeQty(ctx context.Context, symbol string) (float64, error) {
+	if rt.Binance == nil {
+		return 0, fmt.Errorf("no binance client")
+	}
+	risks, err := rt.Binance.PositionRisk(ctx, symbol)
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range risks {
+		if r.Symbol == symbol {
+			return binanceex.ParseFloat(r.PositionAmt), nil
+		}
+	}
+	return 0, nil
+}
+
+func (rt *Runtime) flattenUntilFlat(ctx context.Context, pos *guardian.InternalPosition) error {
+	if pos == nil || pos.Paper {
+		return nil
+	}
+	pos.Status = "flattening"
+	pos.Unprotected = true
+	rt.persistPosition(ctx, pos)
+	qty := pos.RemainingQty
+	if qty <= 0 {
+		qty = pos.Quantity
+	}
+	err := rt.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, qty)
+	live, qerr := rt.exchangeQty(ctx, pos.Symbol)
+	if qerr == nil && math.Abs(live) < 1e-12 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("position still open on exchange qty=%.8f", live)
+}
+
+func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPosition, exitPx float64, fees float64, reason string) {
+	if pos == nil {
+		return
+	}
+	qty := pos.Quantity
+	if pos.RemainingQty > 0 {
+		qty = pos.RemainingQty
+	}
+	var gross float64
+	if pos.Side == model.SideLong {
+		gross = (exitPx - pos.EntryPrice) * qty
+	} else {
+		gross = (pos.EntryPrice - exitPx) * qty
+	}
+	totalFees := pos.Fees + fees
+	net := gross - totalFees
+	rMult := 0.0
+	if pos.RiskUSD > 0 {
+		rMult = net / pos.RiskUSD
+	}
+	mode := "live"
+	if pos.Paper {
+		mode = "paper"
+	}
+	if rt.Ledger != nil && !pos.Paper {
+		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+			Symbol: pos.Symbol, Side: string(pos.Side),
+			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
+			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
+			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees,
+			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
+			Session: pos.Session, Mode: mode,
+		})
+		if pos.ID > 0 {
+			_ = rt.Ledger.ClosePosition(ctx, pos.ID, "closed")
+		}
+	}
+	rt.Risk.RecordClosePnL(net)
+	rt.persistControl(ctx)
+}
+
+func (rt *Runtime) clearIfFlat(ctx context.Context, pos *guardian.InternalPosition, exitPx float64, fees float64, reason string) bool {
+	if pos == nil {
+		return true
+	}
+	if !pos.Paper {
+		live, err := rt.exchangeQty(ctx, pos.Symbol)
+		if err != nil {
+			log.Printf("clearIfFlat query: %v", err)
+			return false
+		}
+		if math.Abs(live) > 1e-12 {
+			return false
+		}
+		_ = rt.Execution.CancelProtectiveOrders(ctx, pos.Symbol)
+	}
+	rt.recordLiveClose(ctx, pos, exitPx, fees, reason)
+	rt.setOpenPos(nil)
+	rt.SetState(ctx, model.StateScanning, reason)
+	return true
+}
+
+func (rt *Runtime) placeProtective(ctx context.Context, pos *guardian.InternalPosition, plannedEntry, plannedStop, plannedTP float64) error {
+	stop := execution.StopFromFill(pos.EntryPrice, plannedEntry, plannedStop, pos.Side)
+	tp := plannedTP
+	if plannedTP > 0 && plannedEntry > 0 {
+		tpDist := math.Abs(plannedTP - plannedEntry)
+		if pos.Side == model.SideLong {
+			tp = pos.EntryPrice + tpDist
+		} else {
+			tp = pos.EntryPrice - tpDist
+		}
+	}
+	if rt.Execution.Client != nil {
+		if f, err := rt.Execution.Client.SymbolFilters(pos.Symbol); err == nil {
+			if _, rounded, err := binanceex.RoundStopPrice(f, stop); err == nil {
+				stop = rounded
+			}
+			if tp > 0 {
+				if _, rounded, err := binanceex.RoundStopPrice(f, tp); err == nil {
+					tp = rounded
+				}
+			}
+			if _, q, err := binanceex.RoundDownToStep(pos.RemainingQty, f.StepSize); err == nil && q > 0 {
+				pos.RemainingQty = q
+				pos.Quantity = q
+			}
+		}
+	}
+	sl, err := rt.Execution.PlaceStopMarket(ctx, pos.Symbol, pos.Side, pos.RemainingQty, stop)
+	if err != nil {
+		pos.HasStop = false
+		pos.Unprotected = true
+		pos.Status = "unprotected"
+		rt.setOpenPos(pos)
+		rt.persistPosition(ctx, pos)
+		_ = rt.Telegram.Send(ctx, "STOP_PLACEMENT_FAILED", pos.Symbol)
+		_ = rt.Ledger.InsertRiskEvent(ctx, "critical", "stop_failed", pos.Symbol, err.Error(), "emergency_flatten")
+		rt.Risk.Pause()
+		rt.persistControl(ctx)
+		if ferr := rt.flattenUntilFlat(ctx, pos); ferr != nil {
+			rt.Risk.SetStateMismatch(true)
+			rt.persistControl(ctx)
+			rt.SetState(ctx, model.StatePaused, "unprotected_flattening")
+			return fmt.Errorf("stop failed and flatten incomplete: %v / %v", err, ferr)
+		}
+		rt.clearIfFlat(ctx, pos, pos.EntryPrice, 0, "stop_failed_flatten")
+		rt.SetState(ctx, model.StatePaused, "stop_failed")
+		return fmt.Errorf("stop placement failed: %w", err)
+	}
+	pos.HasStop = sl > 0
+	pos.StopOrderID = sl
+	pos.StopPrice = stop
+	pos.TakeProfitPrice = tp
+	pos.Status = "open"
+	pos.Unprotected = false
+	if tp > 0 {
+		tpID, tpErr := rt.Execution.PlaceTakeProfit(ctx, pos.Symbol, pos.Side, pos.RemainingQty, tp)
+		if tpErr != nil {
+			_ = rt.Ledger.InsertRiskEvent(ctx, "warning", "tp_failed", pos.Symbol, tpErr.Error(), "keep_stop")
+			_ = rt.Telegram.Send(ctx, "TP_PLACEMENT_FAILED", pos.Symbol+": "+tpErr.Error())
+		} else {
+			pos.TPOrderID = tpID
+		}
+	}
+	rt.setOpenPos(pos)
+	rt.persistPosition(ctx, pos)
+	return nil
+}
+
+func (rt *Runtime) sizedQty(ctx context.Context, entry, stop float64, riskUSD float64) (float64, error) {
+	cfg := config.Live.Get()
+	capital := cfg.ActiveCapitalUSD
+	if !config.IsPaperMode() && rt.Execution != nil {
+		avail, err := rt.Execution.AvailableCapital(ctx, cfg.ActiveCapitalUSD)
+		if err != nil {
+			return 0, err
+		}
+		capital = avail
+	}
+	qty := execution.RiskQuantity(capital, riskUSD, entry, stop, cfg.MaxLeverage)
+	if qty <= 0 {
+		return 0, fmt.Errorf("invalid_qty")
+	}
+	return qty, nil
+}
+
+// ReconcileStartup loads persisted control/position state and compares it with Binance.
+func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
+	rt.Risk.SetStartupReady(false)
+	if rt.Ledger != nil {
+		if snap, err := rt.Ledger.LoadControl(ctx); err == nil {
+			rt.Risk.Load(snap)
+			rt.Risk.ResetDailyIfNeeded(time.Now().UTC())
+		}
+		if p, err := rt.Ledger.LoadOpenPosition(ctx); err == nil && p != nil {
+			side := model.SideLong
+			if p.Side == string(model.SideShort) {
+				side = model.SideShort
+			}
+			rt.setOpenPos(&guardian.InternalPosition{
+				ID: p.ID, Symbol: p.Symbol, Side: side, Quantity: p.Quantity, RemainingQty: p.RemainingQty,
+				EntryPrice: p.EntryPrice, StopPrice: p.StopPrice, TakeProfitPrice: p.TakeProfitPrice,
+				HasStop: p.HasStop, StopOrderID: p.StopOrderID, TPOrderID: p.TPOrderID,
+				EntryTime: p.OpenedAt.UnixMilli(), Playbook: p.Playbook, Paper: p.Paper,
+				RiskUSD: p.RiskUSD, Fees: p.Fees, Status: p.Status, Unprotected: p.Unprotected,
+				ExitPhase: "PROTECTED",
+			})
+		}
+	}
+
+	if config.IsPaperMode() || rt.Binance == nil {
+		rt.Risk.SetStartupReady(true)
+		rt.persistControl(ctx)
+		return nil
+	}
+
+	res := rt.Guardian.Verify(ctx, rt.OpenPosition())
+	if !res.OK {
+		rt.Risk.SetStateMismatch(true)
+		_ = rt.Ledger.InsertRiskEvent(ctx, "critical", "state_mismatch", res.Symbol, res.Details, res.Action)
+		if res.Action == "emergency_close" {
+			_ = rt.Guardian.HandleFailure(ctx, rt.OpenPosition(), res)
+		}
+		if res.Action == "reconcile_close" {
+			if pos := rt.OpenPosition(); pos != nil {
+				rt.clearIfFlat(ctx, pos, pos.EntryPrice, 0, "startup_exchange_flat")
+			}
+		}
+		rt.persistControl(ctx)
+		// Still mark ready so guardian can keep reconciling, but entries stay blocked by mismatch/kill/pause.
+	}
+	rt.Risk.SetStartupReady(true)
+	rt.persistControl(ctx)
+	return nil
+}
+
+// Kill flattens the account and persists the kill switch.
+func (rt *Runtime) Kill(ctx context.Context, reason string) error {
+	rt.Risk.Kill()
+	rt.persistControl(ctx)
+	rt.SetState(ctx, model.StateKillSwitch, reason)
+	_ = rt.Telegram.Send(ctx, "KILL_SWITCH", reason)
+	if config.IsPaperMode() {
+		if pos := rt.OpenPosition(); pos != nil {
+			if rt.Ledger != nil && pos.ID > 0 {
+				_ = rt.Ledger.ClosePosition(ctx, pos.ID, "killed")
+			}
+			rt.setOpenPos(nil)
+		}
+		rt.persistControl(ctx)
+		return nil
+	}
+	if rt.Execution == nil {
+		return fmt.Errorf("execution unavailable")
+	}
+	if err := rt.Execution.FlattenAll(ctx); err != nil {
+		rt.Risk.SetStateMismatch(true)
+		rt.persistControl(ctx)
+		return err
+	}
+	if pos := rt.OpenPosition(); pos != nil {
+		if !rt.clearIfFlat(ctx, pos, pos.EntryPrice, 0, "manual_kill") {
+			rt.Risk.SetStateMismatch(true)
+			rt.persistControl(ctx)
+			return fmt.Errorf("kill flatten incomplete")
+		}
+	}
+	rt.persistControl(ctx)
+	return nil
+}
+
+func (rt *Runtime) Pause(ctx context.Context) {
+	rt.Risk.Pause()
+	rt.persistControl(ctx)
+	rt.SetState(ctx, model.StatePaused, "manual_pause")
+}
+
+func (rt *Runtime) StartBot(ctx context.Context) error {
+	if !rt.Risk.Get().StartupReady {
+		if err := rt.ReconcileStartup(ctx); err != nil {
+			return err
+		}
+	}
+	snap := rt.Risk.Get()
+	if snap.StateMismatch {
+		return fmt.Errorf("cannot start: state mismatch")
+	}
+	if snap.KillSwitch {
+		if rt.Binance != nil && !config.IsPaperMode() {
+			if err := rt.Execution.FlattenAll(ctx); err != nil {
+				return fmt.Errorf("kill switch active and flatten incomplete: %w", err)
+			}
+		}
+		rt.Risk.ClearKill()
+	}
+	rt.Risk.Resume()
+	rt.persistControl(ctx)
+	rt.SetState(ctx, model.StateScanning, "manual_start")
+	return nil
+}

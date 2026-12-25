@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"encore.app/binanceex"
 	"encore.app/execution"
@@ -14,6 +15,7 @@ type CheckResult struct {
 	OK      bool
 	Details string
 	Action  string
+	Symbol  string
 }
 
 type Service struct {
@@ -37,6 +39,7 @@ type InternalPosition struct {
 	EntryTime       int64 // unix ms
 	HasStop         bool
 	StopOrderID     int64
+	TPOrderID       int64
 	Playbook        string
 	StrengthAtEntry int
 	Session         string
@@ -48,45 +51,154 @@ type InternalPosition struct {
 	TargetRR        float64
 	MaxHoldHours    float64
 	Paper           bool
+	Status          string
+	Fees            float64
+	Unprotected     bool
 }
 
-func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult {
+func remaining(pos *InternalPosition) float64 {
 	if pos == nil {
-		return CheckResult{OK: true, Details: "flat"}
+		return 0
 	}
-	if pos.Paper {
+	if pos.RemainingQty > 0 {
+		return pos.RemainingQty
+	}
+	return pos.Quantity
+}
+
+func isStopOrder(o binanceex.OrderResponse) bool {
+	t := strings.ToUpper(o.Type)
+	return t == "STOP_MARKET" || t == "STOP"
+}
+
+func matchingStop(orders []binanceex.OrderResponse, pos *InternalPosition) (binanceex.OrderResponse, bool) {
+	want := remaining(pos)
+	close := "SELL"
+	if pos.Side == model.SideShort {
+		close = "BUY"
+	}
+	for _, o := range orders {
+		if o.Symbol != pos.Symbol || !isStopOrder(o) {
+			continue
+		}
+		if !o.ReduceOnly && !o.ClosePosition {
+			continue
+		}
+		if o.Side != "" && !strings.EqualFold(o.Side, close) {
+			continue
+		}
+		qty := binanceex.ParseFloat(o.OrigQty)
+		if qty <= 0 {
+			qty = binanceex.ParseFloat(o.ExecutedQty)
+		}
+		if o.ClosePosition || math.Abs(qty-want) <= 1e-6 || qty+1e-9 >= want {
+			return o, true
+		}
+	}
+	return binanceex.OrderResponse{}, false
+}
+
+func (g *Service) exchangePositions(ctx context.Context) ([]binanceex.PositionRisk, error) {
+	if g.Client == nil {
+		return nil, fmt.Errorf("no_binance_client")
+	}
+	return g.Client.PositionRisk(ctx, "")
+}
+
+func nonZeroPositions(risks []binanceex.PositionRisk) []binanceex.PositionRisk {
+	var out []binanceex.PositionRisk
+	for _, r := range risks {
+		if math.Abs(binanceex.ParseFloat(r.PositionAmt)) > 1e-12 {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Verify polls Binance positions and open orders. It must run even when pos is nil.
+func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult {
+	if pos != nil && pos.Paper {
 		return CheckResult{OK: true, Details: "paper_simulated"}
 	}
-	if !pos.HasStop || pos.StopPrice <= 0 {
-		return CheckResult{OK: false, Details: "missing_stop", Action: "emergency_close"}
-	}
 	if g.Client == nil {
+		if pos == nil {
+			return CheckResult{OK: true, Details: "flat_no_client"}
+		}
 		return CheckResult{OK: false, Details: "no_binance_client", Action: "pause"}
 	}
-	risks, err := g.Client.PositionRisk(ctx, pos.Symbol)
+	risks, err := g.exchangePositions(ctx)
 	if err != nil {
 		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause"}
 	}
+	live := nonZeroPositions(risks)
+	orders, err := g.Client.OpenOrders(ctx, "")
+	if err != nil {
+		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause"}
+	}
+
+	if pos == nil {
+		if len(live) == 0 {
+			return CheckResult{OK: true, Details: "flat"}
+		}
+		return CheckResult{
+			OK: false, Details: fmt.Sprintf("naked_exchange_position %s amt=%s", live[0].Symbol, live[0].PositionAmt),
+			Action: "emergency_close", Symbol: live[0].Symbol,
+		}
+	}
+
 	var exchQty float64
-	for _, r := range risks {
+	for _, r := range live {
 		if r.Symbol == pos.Symbol {
 			exchQty = binanceex.ParseFloat(r.PositionAmt)
 			break
 		}
 	}
-	want := pos.Quantity
+	if math.Abs(exchQty) < 1e-12 {
+		return CheckResult{OK: false, Details: "exchange_flat_internal_open", Action: "reconcile_close", Symbol: pos.Symbol}
+	}
+	want := remaining(pos)
+	signed := want
 	if pos.Side == model.SideShort {
-		want = -pos.Quantity
+		signed = -want
 	}
-	if math.Abs(exchQty-want) > 1e-6 {
-		return CheckResult{OK: false, Details: fmt.Sprintf("qty_mismatch internal=%.6f exchange=%.6f", want, exchQty), Action: "pause"}
+	if math.Abs(exchQty-signed) > 1e-6 {
+		return CheckResult{OK: false, Details: fmt.Sprintf("qty_mismatch internal=%.6f exchange=%.6f", signed, exchQty), Action: "emergency_close", Symbol: pos.Symbol}
 	}
-	return CheckResult{OK: true, Details: "ok"}
+	if !pos.HasStop || pos.StopPrice <= 0 {
+		return CheckResult{OK: false, Details: "missing_stop", Action: "emergency_close", Symbol: pos.Symbol}
+	}
+	if _, ok := matchingStop(orders, pos); !ok {
+		return CheckResult{OK: false, Details: "missing_exchange_stop", Action: "emergency_close", Symbol: pos.Symbol}
+	}
+	return CheckResult{OK: true, Details: "ok", Symbol: pos.Symbol}
 }
 
 func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res CheckResult) error {
-	if res.Action == "emergency_close" && pos != nil && g.Execution != nil {
-		return g.Execution.EmergencyClose(ctx, pos.Symbol, pos.Side, pos.Quantity)
+	if g.Execution == nil {
+		return nil
+	}
+	if res.Action == "emergency_close" {
+		if pos != nil {
+			return g.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, remaining(pos))
+		}
+		if res.Symbol != "" && g.Client != nil {
+			risks, err := g.Client.PositionRisk(ctx, res.Symbol)
+			if err != nil {
+				return err
+			}
+			for _, r := range risks {
+				amt := binanceex.ParseFloat(r.PositionAmt)
+				if math.Abs(amt) < 1e-12 {
+					continue
+				}
+				side := model.SideLong
+				if amt < 0 {
+					side = model.SideShort
+				}
+				return g.Execution.EmergencyFlatten(ctx, r.Symbol, side, math.Abs(amt))
+			}
+		}
+		return g.Execution.FlattenAll(ctx)
 	}
 	return nil
 }

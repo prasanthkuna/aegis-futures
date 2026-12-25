@@ -46,6 +46,11 @@ func (m *Manager) Refresh(ctx context.Context) ([]Entry, error) {
 		m.active = append([]string{}, config.AlwaysInclude...)
 		return nil, nil
 	}
+	if m.client != nil {
+		if err := m.client.LoadExchangeFilters(ctx); err != nil {
+			return nil, err
+		}
+	}
 	tickers, err := m.client.Ticker24hrAll(ctx)
 	if err != nil {
 		return nil, err
@@ -58,6 +63,11 @@ func (m *Manager) Refresh(ctx context.Context) ([]Entry, error) {
 	for _, t := range tickers {
 		if !strings.HasSuffix(t.Symbol, "USDT") {
 			continue
+		}
+		if m.client != nil && m.client.Filters != nil {
+			if f, ok := m.client.Filters.Get(t.Symbol); !ok || !binanceex.TradablePerpetual(f) {
+				continue
+			}
 		}
 		vol := binanceex.ParseFloat(t.QuoteVolume)
 		if vol <= 0 {

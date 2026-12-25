@@ -13,6 +13,8 @@ App: https://app.encore.cloud/aegis-futures-utk2
 | `BinanceUseTestnet` | `false` |
 | `AegisTradingEnabled` | `false` until ready for live orders |
 | `AegisEnv` | `production` |
+| `AegisAdminToken` | long random operator token; required for mutating APIs and `/account/health` |
+| `AegisPaperMode` | `true` to keep `/execute` on the paper ledger and never send Binance orders |
 
 ### How Encore builds are triggered
 

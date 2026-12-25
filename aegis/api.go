@@ -7,13 +7,27 @@ import (
 	"log"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"encore.app/binanceex"
 	"encore.app/config"
 	"encore.app/model"
 	"encore.app/strategy"
+	"encore.dev/beta/errs"
 )
+
+type AdminAuth struct {
+	Authorization    string `header:"Authorization"`
+	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
+}
+
+func (h *AdminAuth) check() error {
+	if h == nil {
+		return requireAdmin("", "")
+	}
+	return requireAdmin(h.Authorization, h.XAegisAdminToken)
+}
 
 type StatusResponse struct {
 	Status         string `json:"status"`
@@ -40,7 +54,10 @@ type AccountHealthResponse struct {
 }
 
 //encore:api public method=GET path=/account/health
-func (s *Service) AccountHealth(ctx context.Context) (*AccountHealthResponse, error) {
+func (s *Service) AccountHealth(ctx context.Context, h *AdminAuth) (*AccountHealthResponse, error) {
+	if err := h.check(); err != nil {
+		return nil, err
+	}
 	out := &AccountHealthResponse{
 		Testnet:        useTestnet(),
 		TradingEnabled: tradingEnabled(),
@@ -614,64 +631,137 @@ type UpdateConfigRequest struct {
 	DailyHardStopUsd  *float64 `json:"dailyHardStopUsd,omitempty"`
 	WeeklyHardStopUsd *float64 `json:"weeklyHardStopUsd,omitempty"`
 	MaxLeverage       *int     `json:"maxLeverage,omitempty"`
+	MarginType        *string  `json:"marginType,omitempty"`
+	Authorization     string   `header:"Authorization"`
+	XAegisAdminToken  string   `header:"X-Aegis-Admin-Token"`
 }
 
 //encore:api public method=POST path=/config/update
 func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*ConfigResponse, error) {
+	if err := requireAdmin(req.Authorization, req.XAegisAdminToken); err != nil {
+		return nil, err
+	}
 	if req.ActiveCapitalUsd != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET active_capital_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.ActiveCapitalUsd)
+		if *req.ActiveCapitalUsd <= 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "activeCapitalUsd must be > 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET active_capital_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.ActiveCapitalUsd); err != nil {
+			return nil, err
+		}
 	}
 	if req.RiskPerTradeUsd != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET risk_per_trade_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.RiskPerTradeUsd)
+		if *req.RiskPerTradeUsd <= 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "riskPerTradeUsd must be > 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET risk_per_trade_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.RiskPerTradeUsd); err != nil {
+			return nil, err
+		}
 	}
 	if req.MinTradeScore != nil {
 		v := *req.MinTradeScore
 		if v > 1 {
 			v = v / 100 // allow UI to send 78 meaning 0.78
 		}
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET min_trade_score = $1, updated_at = NOW() WHERE id = 'default'`, v)
+		if v < 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "minTradeScore must be >= 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET min_trade_score = $1, updated_at = NOW() WHERE id = 'default'`, v); err != nil {
+			return nil, err
+		}
 	}
 	if req.MaxTradesPerDay != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET max_trades_per_day = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxTradesPerDay)
+		if *req.MaxTradesPerDay <= 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxTradesPerDay must be > 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET max_trades_per_day = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxTradesPerDay); err != nil {
+			return nil, err
+		}
 	}
 	if req.DailyHardStopUsd != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET daily_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.DailyHardStopUsd)
+		if *req.DailyHardStopUsd <= 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "dailyHardStopUsd must be > 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET daily_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.DailyHardStopUsd); err != nil {
+			return nil, err
+		}
 	}
 	if req.WeeklyHardStopUsd != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET weekly_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.WeeklyHardStopUsd)
+		if *req.WeeklyHardStopUsd <= 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "weeklyHardStopUsd must be > 0"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET weekly_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.WeeklyHardStopUsd); err != nil {
+			return nil, err
+		}
 	}
 	if req.MaxLeverage != nil {
-		_, _ = db.Exec(ctx, `UPDATE bot_config SET max_leverage = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxLeverage)
+		if *req.MaxLeverage < 1 || *req.MaxLeverage > config.HardMaxLeverage {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxLeverage must be between 1 and 5"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET max_leverage = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxLeverage); err != nil {
+			return nil, err
+		}
 	}
-	payload, _ := json.Marshal(req)
-	_, _ = db.Exec(ctx, `INSERT INTO config_versions (payload) VALUES ($1)`, payload)
-	_ = loadBotConfig(ctx)
+	if req.MarginType != nil {
+		mt := strings.ToUpper(strings.TrimSpace(*req.MarginType))
+		if mt != config.RequiredMarginType {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "marginType must be ISOLATED"}
+		}
+		if _, err := db.Exec(ctx, `UPDATE bot_config SET margin_type = $1, updated_at = NOW() WHERE id = 'default'`, mt); err != nil {
+			return nil, err
+		}
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO config_versions (payload) VALUES ($1)`, payload); err != nil {
+		return nil, err
+	}
+	if err := loadBotConfig(ctx); err != nil {
+		return nil, err
+	}
+	if config.IsCoreSwingMode() {
+		snap := config.Live.Get()
+		snap.TradingMode = config.TradingModeCoreSwing
+		snap.MaxLeverage = config.CapLeverage(snap.MaxLeverage)
+		snap.MarginType = config.RequiredMarginType
+		config.Live.Apply(snap)
+	}
 	return s.CurrentConfig(ctx)
 }
 
 //encore:api public method=POST path=/bot/start
-func (s *Service) BotStart(ctx context.Context) (*StatusResponse, error) {
-	s.rt.Risk.Resume()
-	s.rt.Risk.SetTradingEnabled(tradingEnabled())
-	s.rt.SetState(ctx, model.StateScanning, "manual_start")
-	if !tradingEnabled() {
+func (s *Service) BotStart(ctx context.Context, h *AdminAuth) (*StatusResponse, error) {
+	if err := h.check(); err != nil {
+		return nil, err
+	}
+	s.rt.Risk.SetTradingEnabled(tradingEnabled() || paperModeEnabled())
+	if err := s.rt.StartBot(ctx); err != nil {
+		return nil, &errs.Error{Code: errs.FailedPrecondition, Message: err.Error()}
+	}
+	if !tradingEnabled() && !paperModeEnabled() {
 		log.Printf("bot/start: scanning resumed; set AegisTradingEnabled=true to allow orders")
 	}
 	return s.Status(ctx)
 }
 
 //encore:api public method=POST path=/bot/pause
-func (s *Service) BotPause(ctx context.Context) (*StatusResponse, error) {
-	s.rt.Risk.Pause()
-	s.rt.SetState(ctx, model.StatePaused, "manual_pause")
+func (s *Service) BotPause(ctx context.Context, h *AdminAuth) (*StatusResponse, error) {
+	if err := h.check(); err != nil {
+		return nil, err
+	}
+	s.rt.Pause(ctx)
 	_ = s.rt.Telegram.Send(ctx, "BOT_PAUSED", "operator pause")
 	return s.Status(ctx)
 }
 
 //encore:api public method=POST path=/bot/kill
-func (s *Service) BotKill(ctx context.Context) (*StatusResponse, error) {
-	s.rt.Risk.Kill()
-	s.rt.SetState(ctx, model.StateKillSwitch, "manual_kill")
-	_ = s.rt.Telegram.Send(ctx, "KILL_SWITCH", "operator kill")
+func (s *Service) BotKill(ctx context.Context, h *AdminAuth) (*StatusResponse, error) {
+	if err := h.check(); err != nil {
+		return nil, err
+	}
+	if err := s.rt.Kill(ctx, "manual_kill"); err != nil {
+		return nil, &errs.Error{Code: errs.Internal, Message: err.Error()}
+	}
 	return s.Status(ctx)
 }

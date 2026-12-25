@@ -2,18 +2,18 @@ package config
 
 import "time"
 
-// Week1 defaults from PRD §10.
+// Live defaults: locked $500 capital, 5x max leverage, isolated margin.
 const (
-	AccountCapitalUSD     = 1000.0
-	ActiveCapitalUSD      = 250.0
-	MaxLeverage           = 3
-	RiskPerTradeUSD       = 1.25
+	AccountCapitalUSD     = 500.0
+	ActiveCapitalUSD      = 500.0
+	MaxLeverage           = 5
+	RiskPerTradeUSD       = 5.0
 	MaxOpenPositions      = 1
 	MaxTradesPerDay       = 6
 	MinTradesPerDay       = 2
 	TargetTradesPerDay    = 4
-	DailyHardStopUSD      = 7.5
-	WeeklyHardStopUSD     = 20.0
+	DailyHardStopUSD      = 15.0
+	WeeklyHardStopUSD     = 40.0
 	MaxConsecutiveLosses  = 3
 	CooldownAfterLossMins = 20
 
@@ -29,10 +29,12 @@ const (
 	MaxNewSymbols     = 197 // 3 core + 197 rotators = 200 max
 	EntryTimeout      = 5 * time.Second
 	MaxEntryAttempts  = 2
+	FillPollInterval  = 200 * time.Millisecond
 	MaxTradeDuration  = 30 * time.Minute
 	CoinGlassPoll     = 3 * time.Minute
 	GuardianInterval  = 1 * time.Second
 	EngineTick        = 2 * time.Second
+	FlattenTimeout    = 20 * time.Second
 )
 
 var AlwaysInclude = []string{"BTCUSDT", "ETHUSDT", "SOLUSDT"}

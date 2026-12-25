@@ -84,29 +84,34 @@ func (m *WSManager) Start(ctx context.Context, symbols []string) {
 	if len(symbols) == 0 {
 		return
 	}
-	streams := make([]string, 0, len(symbols)*3)
+	publicStreams := make([]string, 0, len(symbols))
+	marketStreams := make([]string, 0, len(symbols)*2)
 	for _, s := range symbols {
 		low := strings.ToLower(s)
-		streams = append(streams,
-			low+"@aggTrade",
-			low+"@bookTicker",
-			low+"@kline_5m",
-		)
+		publicStreams = append(publicStreams, low+"@bookTicker")
+		marketStreams = append(marketStreams, low+"@aggTrade", low+"@kline_5m")
 	}
-	// Binance combined stream limit — batch by 30 streams (~10 symbols)
+	// Binance combined stream limit — batch by 30 streams.
 	const batch = 30
-	for i := 0; i < len(streams); i += batch {
-		end := i + batch
-		if end > len(streams) {
-			end = len(streams)
+	spawn := func(streams []string, market bool) {
+		for i := 0; i < len(streams); i += batch {
+			end := i + batch
+			if end > len(streams) {
+				end = len(streams)
+			}
+			batchStreams := streams[i:end]
+			go m.runCombined(ctx, batchStreams, market)
 		}
-		batchStreams := streams[i:end]
-		go m.runCombined(ctx, batchStreams)
 	}
+	spawn(publicStreams, false)
+	spawn(marketStreams, true)
 }
 
-func (m *WSManager) runCombined(ctx context.Context, streams []string) {
-	url := m.net.WSBase + "/stream?streams=" + strings.Join(streams, "/")
+func (m *WSManager) runCombined(ctx context.Context, streams []string, market bool) {
+	url := m.net.PublicStreamURL(streams)
+	if market {
+		url = m.net.MarketStreamURL(streams)
+	}
 	for {
 		select {
 		case <-ctx.Done():

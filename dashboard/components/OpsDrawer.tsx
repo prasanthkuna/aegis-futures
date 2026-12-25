@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { getAdminToken, setAdminToken } from "@/lib/api";
 import { fmtNum, fmtTime, fmtUsd, pnlClass } from "@/lib/format";
 import type { BotConfig, ClosedTrade, RiskEvent } from "@/lib/types";
 
@@ -37,6 +39,11 @@ export function OpsDrawer({
   onSave,
   busy,
 }: Props) {
+  const [tokenDraft, setTokenDraft] = useState("");
+  useEffect(() => {
+    if (open) setTokenDraft(getAdminToken());
+  }, [open]);
+
   if (!open) return null;
 
   return (
@@ -145,6 +152,16 @@ export function OpsDrawer({
                 <dd className="mono">{config.maxTradesPerDay}</dd>
               </dl>
               <div className="config-fields">
+                <label>
+                  Admin token
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={tokenDraft}
+                    onChange={(e) => setTokenDraft(e.target.value)}
+                    onBlur={() => setAdminToken(tokenDraft)}
+                  />
+                </label>
                 <label>
                   Active capital
                   <input

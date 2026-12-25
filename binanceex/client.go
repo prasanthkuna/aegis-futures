@@ -2,9 +2,6 @@ package binanceex
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,15 +17,28 @@ type Client struct {
 	secret     string
 	net        Network
 	httpClient *http.Client
+	Filters    *FilterCache
 }
 
 func NewClient(key, secret string, testnet bool) *Client {
+	return NewClientWithNetwork(key, secret, ResolveNetwork(context.Background(), testnet))
+}
+
+func NewClientWithNetwork(key, secret string, net Network) *Client {
 	return &Client{
 		key:        key,
 		secret:     secret,
-		net:        NetworkForTestnet(testnet),
+		net:        net,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
+		Filters:    NewFilterCache(),
 	}
+}
+
+func (c *Client) Network() Network {
+	if c == nil {
+		return Network{}
+	}
+	return c.net
 }
 
 type Ticker24hr struct {
@@ -37,21 +47,28 @@ type Ticker24hr struct {
 	QuoteVolume string `json:"quoteVolume"`
 }
 
+type ExchangeFilter struct {
+	FilterType  string `json:"filterType"`
+	StepSize    string `json:"stepSize"`
+	MinQty      string `json:"minQty"`
+	MaxQty      string `json:"maxQty"`
+	TickSize    string `json:"tickSize"`
+	Notional    string `json:"notional"`
+	MinNotional string `json:"minNotional"`
+}
+
+type ExchangeSymbol struct {
+	Symbol            string           `json:"symbol"`
+	Status            string           `json:"status"`
+	ContractType      string           `json:"contractType"`
+	QuoteAsset        string           `json:"quoteAsset"`
+	PricePrecision    int              `json:"pricePrecision"`
+	QuantityPrecision int              `json:"quantityPrecision"`
+	Filters           []ExchangeFilter `json:"filters"`
+}
+
 type ExchangeInfo struct {
-	Symbols []struct {
-		Symbol            string `json:"symbol"`
-		Status            string `json:"status"`
-		ContractType      string `json:"contractType"`
-		QuoteAsset        string `json:"quoteAsset"`
-		PricePrecision    int    `json:"pricePrecision"`
-		QuantityPrecision int    `json:"quantityPrecision"`
-		Filters           []struct {
-			FilterType string `json:"filterType"`
-			StepSize   string `json:"stepSize"`
-			MinQty     string `json:"minQty"`
-			TickSize   string `json:"tickSize"`
-		} `json:"filters"`
-	} `json:"symbols"`
+	Symbols []ExchangeSymbol `json:"symbols"`
 }
 
 type AccountBalance struct {
@@ -65,36 +82,69 @@ type PositionRisk struct {
 	EntryPrice       string `json:"entryPrice"`
 	UnRealizedProfit string `json:"unRealizedProfit"`
 	Leverage         string `json:"leverage"`
+	MarginType       string `json:"marginType"`
+	Isolated         bool   `json:"isolated"`
 }
 
 type OrderResponse struct {
 	OrderID       int64  `json:"orderId"`
 	ClientOrderID string `json:"clientOrderId"`
+	Symbol        string `json:"symbol"`
 	Status        string `json:"status"`
 	AvgPrice      string `json:"avgPrice"`
 	ExecutedQty   string `json:"executedQty"`
+	OrigQty       string `json:"origQty"`
+	Price         string `json:"price"`
+	StopPrice     string `json:"stopPrice"`
+	Type          string `json:"type"`
+	Side          string `json:"side"`
+	ReduceOnly    bool   `json:"reduceOnly"`
+	ClosePosition bool   `json:"closePosition"`
 }
 
-func (c *Client) Get(ctx context.Context, path string, signed bool, params url.Values) ([]byte, error) {
+type BookTickerREST struct {
+	Symbol   string `json:"symbol"`
+	BidPrice string `json:"bidPrice"`
+	AskPrice string `json:"askPrice"`
+}
+
+type UserTrade struct {
+	ID              int64  `json:"id"`
+	OrderID         int64  `json:"orderId"`
+	Symbol          string `json:"symbol"`
+	Price           string `json:"price"`
+	Qty             string `json:"qty"`
+	Commission      string `json:"commission"`
+	CommissionAsset string `json:"commissionAsset"`
+	RealizedPnl     string `json:"realizedPnl"`
+	Side            string `json:"side"`
+}
+
+func (c *Client) signedParams(params url.Values) url.Values {
 	if params == nil {
 		params = url.Values{}
 	}
-	if signed {
-		params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
-		params.Set("recvWindow", "5000")
-		mac := hmac.New(sha256.New, []byte(c.secret))
-		mac.Write([]byte(params.Encode()))
-		params.Set("signature", hex.EncodeToString(mac.Sum(nil)))
+	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
+	params.Set("recvWindow", "5000")
+	return params
+}
+
+func (c *Client) do(ctx context.Context, method, path string, signed bool, params url.Values) ([]byte, error) {
+	if params == nil {
+		params = url.Values{}
 	}
 	u := c.net.RESTBase + path
-	if len(params) > 0 {
-		u += "?" + params.Encode()
+	if signed {
+		params = c.signedParams(params)
+		u += "?" + SignedQuery(c.secret, params)
+	} else if len(params) > 0 {
+		u += "?" + CanonicalQuery(params)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	if signed && c.key != "" {
+	if (signed || c.key != "") && c.key != "" {
 		req.Header.Set("X-MBX-APIKEY", c.key)
 	}
 	resp, err := c.httpClient.Do(req)
@@ -107,70 +157,21 @@ func (c *Client) Get(ctx context.Context, path string, signed bool, params url.V
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("binance GET %s: %s %s", path, resp.Status, string(body))
+		return nil, classifyHTTPError(method, path, resp.StatusCode, string(body))
 	}
 	return body, nil
+}
+
+func (c *Client) Get(ctx context.Context, path string, signed bool, params url.Values) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, path, signed, params)
 }
 
 func (c *Client) Post(ctx context.Context, path string, params url.Values) ([]byte, error) {
-	if params == nil {
-		params = url.Values{}
-	}
-	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
-	params.Set("recvWindow", "5000")
-	mac := hmac.New(sha256.New, []byte(c.secret))
-	mac.Write([]byte(params.Encode()))
-	params.Set("signature", hex.EncodeToString(mac.Sum(nil)))
-
-	u := c.net.RESTBase + path + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-MBX-APIKEY", c.key)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("binance POST %s: %s %s", path, resp.Status, string(body))
-	}
-	return body, nil
+	return c.do(ctx, http.MethodPost, path, true, params)
 }
 
 func (c *Client) Delete(ctx context.Context, path string, params url.Values) ([]byte, error) {
-	if params == nil {
-		params = url.Values{}
-	}
-	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
-	params.Set("recvWindow", "5000")
-	mac := hmac.New(sha256.New, []byte(c.secret))
-	mac.Write([]byte(params.Encode()))
-	params.Set("signature", hex.EncodeToString(mac.Sum(nil)))
-	u := c.net.RESTBase + path + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-MBX-APIKEY", c.key)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("binance DELETE %s: %s %s", path, resp.Status, string(body))
-	}
-	return body, nil
+	return c.do(ctx, http.MethodDelete, path, true, params)
 }
 
 func (c *Client) Ticker24hrAll(ctx context.Context) ([]Ticker24hr, error) {
@@ -188,6 +189,17 @@ func (c *Client) ExchangeInfo(ctx context.Context) (*ExchangeInfo, error) {
 		return nil, err
 	}
 	var out ExchangeInfo
+	return &out, json.Unmarshal(body, &out)
+}
+
+func (c *Client) BookTicker(ctx context.Context, symbol string) (*BookTickerREST, error) {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	body, err := c.Get(ctx, "/fapi/v1/ticker/bookTicker", false, p)
+	if err != nil {
+		return nil, err
+	}
+	var out BookTickerREST
 	return &out, json.Unmarshal(body, &out)
 }
 
@@ -231,11 +243,56 @@ func (c *Client) PlaceOrder(ctx context.Context, p url.Values) (*OrderResponse, 
 	return &out, json.Unmarshal(body, &out)
 }
 
+func (c *Client) GetOrder(ctx context.Context, symbol, origClientOrderID string, orderID int64) (*OrderResponse, error) {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	if origClientOrderID != "" {
+		p.Set("origClientOrderId", origClientOrderID)
+	}
+	if orderID > 0 {
+		p.Set("orderId", strconv.FormatInt(orderID, 10))
+	}
+	body, err := c.Get(ctx, "/fapi/v1/order", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out OrderResponse
+	return &out, json.Unmarshal(body, &out)
+}
+
+func (c *Client) OpenOrders(ctx context.Context, symbol string) ([]OrderResponse, error) {
+	p := url.Values{}
+	if symbol != "" {
+		p.Set("symbol", symbol)
+	}
+	body, err := c.Get(ctx, "/fapi/v1/openOrders", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out []OrderResponse
+	return out, json.Unmarshal(body, &out)
+}
+
 func (c *Client) CancelOrder(ctx context.Context, symbol string, orderID int64) error {
 	p := url.Values{}
 	p.Set("symbol", symbol)
 	p.Set("orderId", strconv.FormatInt(orderID, 10))
 	_, err := c.Delete(ctx, "/fapi/v1/order", p)
+	return err
+}
+
+func (c *Client) CancelOrderByClientID(ctx context.Context, symbol, clientOrderID string) error {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	p.Set("origClientOrderId", clientOrderID)
+	_, err := c.Delete(ctx, "/fapi/v1/order", p)
+	return err
+}
+
+func (c *Client) CancelAllOpenOrders(ctx context.Context, symbol string) error {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	_, err := c.Delete(ctx, "/fapi/v1/allOpenOrders", p)
 	return err
 }
 
@@ -247,6 +304,31 @@ func (c *Client) SetLeverage(ctx context.Context, symbol string, lev int) error 
 	return err
 }
 
+func (c *Client) SetMarginType(ctx context.Context, symbol, marginType string) error {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	p.Set("marginType", marginType)
+	_, err := c.Post(ctx, "/fapi/v1/marginType", p)
+	if IsNoNeedMarginChange(err) {
+		return nil
+	}
+	return err
+}
+
+func (c *Client) UserTrades(ctx context.Context, symbol string, orderID int64) ([]UserTrade, error) {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	if orderID > 0 {
+		p.Set("orderId", strconv.FormatInt(orderID, 10))
+	}
+	body, err := c.Get(ctx, "/fapi/v1/userTrades", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out []UserTrade
+	return out, json.Unmarshal(body, &out)
+}
+
 func ParseFloat(s string) float64 {
 	f, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	return f
@@ -255,4 +337,49 @@ func ParseFloat(s string) float64 {
 func FormatQty(q float64, precision int) string {
 	format := "%." + strconv.Itoa(precision) + "f"
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf(format, q), "0"), ".")
+}
+
+// EnsureIsolatedAndLeverage sets ISOLATED + leverage<=5 and verifies via positionRisk.
+func (c *Client) EnsureIsolatedAndLeverage(ctx context.Context, symbol string, leverage int) error {
+	if c == nil {
+		return fmt.Errorf("nil binance client")
+	}
+	if leverage > 5 {
+		return fmt.Errorf("leverage %d exceeds hard cap 5", leverage)
+	}
+	if leverage < 1 {
+		leverage = 1
+	}
+	if err := c.SetMarginType(ctx, symbol, "ISOLATED"); err != nil {
+		return fmt.Errorf("set margin type: %w", err)
+	}
+	if err := c.SetLeverage(ctx, symbol, leverage); err != nil {
+		return fmt.Errorf("set leverage: %w", err)
+	}
+	risks, err := c.PositionRisk(ctx, symbol)
+	if err != nil {
+		return fmt.Errorf("positionRisk verify: %w", err)
+	}
+	var found *PositionRisk
+	for i := range risks {
+		if risks[i].Symbol == symbol {
+			found = &risks[i]
+			break
+		}
+	}
+	if found == nil {
+		return fmt.Errorf("positionRisk missing %s", symbol)
+	}
+	mt := strings.ToLower(strings.TrimSpace(found.MarginType))
+	if mt == "" && found.Isolated {
+		mt = "isolated"
+	}
+	if mt != "isolated" {
+		return fmt.Errorf("%s marginType=%q want isolated", symbol, found.MarginType)
+	}
+	lev, _ := strconv.Atoi(found.Leverage)
+	if lev <= 0 || lev > 5 {
+		return fmt.Errorf("%s leverage=%s want <=5", symbol, found.Leverage)
+	}
+	return nil
 }

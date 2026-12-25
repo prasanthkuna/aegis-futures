@@ -10,6 +10,8 @@ encore.gen.cue
 !.env.example
 aegis/secrets.local.cue
 aegis/.secrets.local.cue
+.secrets.local.cue
+secrets.user.toml
 
 # ── Go build / test artifacts ───────────────────────────────────────────
 *.exe
