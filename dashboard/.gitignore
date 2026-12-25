@@ -1,1 +1,5 @@
 .vercel
+
+*.tsbuildinfo
+.next/
+node_modules/

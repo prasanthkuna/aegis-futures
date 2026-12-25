@@ -10,7 +10,6 @@ import {
 
 const API_BASE =
   process.env.AEGIS_API_BASE_URL ??
-  process.env.NEXT_PUBLIC_API_BASE_URL ??
   "https://staging-aegis-futures-utk2.encr.app";
 
 function isMutation(method: string): boolean {

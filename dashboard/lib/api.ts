@@ -35,6 +35,12 @@ export async function logoutOperator(): Promise<void> {
   });
 }
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/aegis${path}`, {
     ...init,
@@ -44,9 +50,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
     cache: "no-store",
+    signal: init?.signal ?? AbortSignal.timeout(15000),
   });
   if (!res.ok) {
-    let detail = `${path} ${res.status}`;
+    let detail = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as { message?: string; error?: string };
       if (body?.message) detail = body.message;
@@ -54,7 +61,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* keep status text */
     }
-    throw new Error(detail);
+    throw new ApiError(detail, res.status);
   }
   return res.json() as Promise<T>;
 }

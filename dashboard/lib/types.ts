@@ -154,6 +154,10 @@ export type PositionLive = {
   partialPctDone: number;
   guardianStatus: string;
   paper?: boolean;
+  liquidationPrice?: number;
+  clientOrderId?: string;
+  stopOrderId?: number;
+  tpOrderId?: number;
 };
 
 export type PositionLiveData = {
@@ -222,18 +226,7 @@ export type BotStatus = {
   armed: boolean;
   universeSize: number;
   aggressive?: boolean;
-};
-
-export type DashboardData = {
-  summary: Summary;
-  signals: SignalsData | null;
-  session: SessionCockpit | null;
-  positionLive: PositionLiveData | null;
-  feed: SignalFeedEvent[];
-  playbookStats: PlaybookStat[];
-  trades: ClosedTrade[];
-  truth: StrategyTruth;
-  events: RiskEvent[];
-  config: BotConfig;
-  status: BotStatus;
+  liveExecutionWired?: boolean;
+  liveOrderAttempts?: number;
+  testnet?: boolean;
 };
