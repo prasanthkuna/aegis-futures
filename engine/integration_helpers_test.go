@@ -50,7 +50,7 @@ func openPG(t *testing.T) *sql.DB {
 func applyMigrations(t *testing.T, db *sql.DB) {
 	t.Helper()
 	root := filepath.Join("..", "aegis", "migrations")
-	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql"} {
+	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
 		body, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -103,4 +103,19 @@ func newPaperRuntime(t *testing.T, db *sql.DB, marketClient *binanceex.Client) *
 	store := ledger.NewSQL(ledger.SQLFromStdlib(db))
 	rt := NewRuntime(hub, uni, r, ex, g, store, alerts.NewTelegram("", ""), nil, marketClient)
 	return rt
+}
+
+func newLiveRuntime(t *testing.T, db *sql.DB, execClient, marketClient *binanceex.Client) *Runtime {
+	t.Helper()
+	config.SetPaperMode(false)
+	hub := market.NewHub()
+	uni := universe.NewManager(hub, marketClient)
+	r := risk.NewEngine()
+	r.SetTradingEnabled(true)
+	r.SetMarketHealthy(true)
+	ex := execution.New(execClient)
+	store := ledger.NewSQL(ledger.SQLFromStdlib(db))
+	ex.SetJournal(ledger.Journal{Store: store})
+	g := guardian.New(execClient, ex)
+	return NewRuntime(hub, uni, r, ex, g, store, alerts.NewTelegram("", ""), nil, marketClient)
 }
