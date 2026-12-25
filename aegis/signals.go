@@ -2,13 +2,13 @@ package aegis
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"encore.app/config"
 	"encore.app/model"
 	"encore.app/signal"
+	"encore.dev/beta/errs"
 )
 
 func (s *Service) rankSignals(ctx context.Context) signal.RankOutput {
@@ -182,7 +182,9 @@ func (s *Service) PlaybookStats(ctx context.Context) (*PlaybookStatsResponse, er
 }
 
 type ExecuteRequest struct {
-	Symbol string `json:"symbol"`
+	Symbol           string `json:"symbol"`
+	Authorization    string `header:"Authorization"`
+	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
 }
 
 type ExecuteResponse struct {
@@ -193,15 +195,22 @@ type ExecuteResponse struct {
 
 //encore:api public method=POST path=/execute
 func (s *Service) Execute(ctx context.Context, req *ExecuteRequest) (*ExecuteResponse, error) {
+	if err := requireAdmin(req.Authorization, req.XAegisAdminToken); err != nil {
+		return nil, err
+	}
 	if req == nil || req.Symbol == "" {
-		return nil, errors.New("symbol required")
+		return nil, &errs.Error{Code: errs.InvalidArgument, Message: "symbol required"}
 	}
 	if err := s.rt.ExecuteSignal(ctx, req.Symbol); err != nil {
-		return &ExecuteResponse{OK: false, Symbol: req.Symbol, Message: err.Error()}, nil
+		return nil, &errs.Error{Code: errs.FailedPrecondition, Message: err.Error()}
+	}
+	mode := "live"
+	if paperModeEnabled() {
+		mode = "paper"
 	}
 	return &ExecuteResponse{
 		OK: true, Symbol: req.Symbol,
-		Message: fmt.Sprintf("entry placed for %s", req.Symbol),
+		Message: fmt.Sprintf("%s entry placed for %s", mode, req.Symbol),
 	}, nil
 }
 

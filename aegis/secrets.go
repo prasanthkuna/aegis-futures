@@ -11,6 +11,7 @@ var secrets struct {
 	AegisAggressiveMode  string
 	AegisPaperMode       string
 	AegisEnv             string
+	AegisAdminToken      string
 }
 
 func binanceAPIKey() string       { return secrets.BinanceAPIKey }

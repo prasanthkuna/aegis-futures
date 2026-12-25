@@ -1,0 +1,191 @@
+//go:build integration
+
+package guardian
+
+import (
+	"context"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"encore.app/binanceex"
+	"encore.app/config"
+	"encore.app/execution"
+	"encore.app/model"
+)
+
+func requireSignedTestnet(t *testing.T) *binanceex.Client {
+	t.Helper()
+	if os.Getenv("AEGIS_TESTNET_INTEGRATION") != "1" {
+		t.Skip("set AEGIS_TESTNET_INTEGRATION=1")
+	}
+	key := strings.TrimSpace(os.Getenv("BINANCE_TESTNET_API_KEY"))
+	secret := strings.TrimSpace(os.Getenv("BINANCE_TESTNET_API_SECRET"))
+	if key == "" || secret == "" {
+		t.Skip("set BINANCE_TESTNET_API_KEY and BINANCE_TESTNET_API_SECRET")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	net := binanceex.ResolveNetwork(ctx, true)
+	c := binanceex.NewClientWithNetwork(key, secret, net)
+	if err := c.LoadExchangeFilters(ctx); err != nil {
+		t.Fatalf("exchangeInfo: %v", err)
+	}
+	return c
+}
+
+func microQty(t *testing.T, c *binanceex.Client, price float64) float64 {
+	t.Helper()
+	f, err := c.SymbolFilters("BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minN := binanceex.ParseFloat(f.MinNotional)
+	step := binanceex.ParseFloat(f.StepSize)
+	if step <= 0 {
+		step = 0.0001
+	}
+	qty := math.Ceil((minN*1.05)/price/step) * step
+	if qty < binanceex.ParseFloat(f.MinQty) {
+		qty = binanceex.ParseFloat(f.MinQty)
+	}
+	return qty
+}
+
+func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
+	c := requireSignedTestnet(t)
+	svc := execution.New(c)
+	g := New(c, svc)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	_ = svc.FlattenAll(ctx)
+	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
+		t.Fatalf("isolated 5x ready: %v", err)
+	}
+
+	bt, err := c.BookTicker(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
+	qty := microQty(t, c, last)
+
+	res, err := svc.PlaceEntry(ctx, execution.EntryRequest{
+		Symbol: "BTCUSDT", Side: model.SideLong, Quantity: qty, LimitPrice: last,
+	})
+	if err != nil {
+		t.Fatalf("entry: %v", err)
+	}
+	if res.FilledQty <= 0 || res.FilledPx <= 0 {
+		t.Fatalf("no fill: %+v", res)
+	}
+	if res.ClientOrderID == "" {
+		t.Fatal("missing client order id")
+	}
+	q, err := c.GetOrder(ctx, "BTCUSDT", res.ClientOrderID, res.OrderID)
+	if err != nil {
+		t.Fatalf("reconcile query: %v", err)
+	}
+	if binanceex.ParseFloat(q.ExecutedQty) <= 0 {
+		t.Fatalf("query executedQty=%s", q.ExecutedQty)
+	}
+
+	stop := res.FilledPx * 0.985
+	tp := res.FilledPx * 1.02
+	slID, err := svc.PlaceStopMarket(ctx, "BTCUSDT", model.SideLong, res.FilledQty, stop)
+	if err != nil {
+		_ = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+		t.Fatalf("stop: %v", err)
+	}
+	tpID, err := svc.PlaceTakeProfit(ctx, "BTCUSDT", model.SideLong, res.FilledQty, tp)
+	if err != nil {
+		_ = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+		t.Fatalf("tp: %v", err)
+	}
+	if slID == 0 || tpID == 0 {
+		t.Fatal("missing protective order ids")
+	}
+
+	orders, err := c.OpenOrders(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawSL, sawTP bool
+	for _, o := range orders {
+		if o.OrderID == slID && strings.EqualFold(o.Type, "STOP_MARKET") && o.ReduceOnly {
+			sawSL = true
+		}
+		if o.OrderID == tpID && strings.EqualFold(o.Type, "TAKE_PROFIT_MARKET") && o.ReduceOnly {
+			sawTP = true
+		}
+	}
+	if !sawSL || !sawTP {
+		t.Fatalf("openOrders missing SL/TP sl=%v tp=%v orders=%+v", sawSL, sawTP, orders)
+	}
+
+	pos := &InternalPosition{
+		Symbol: "BTCUSDT", Side: model.SideLong, Quantity: res.FilledQty, RemainingQty: res.FilledQty,
+		EntryPrice: res.FilledPx, StopPrice: stop, HasStop: true, StopOrderID: slID,
+	}
+	chk := g.Verify(ctx, pos)
+	if !chk.OK {
+		_ = svc.FlattenAll(ctx)
+		t.Fatalf("guardian: %s", chk.Details)
+	}
+
+	if err := svc.FlattenAll(ctx); err != nil {
+		t.Fatalf("kill flatten: %v", err)
+	}
+	risks, err := c.PositionRisk(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range risks {
+		if math.Abs(binanceex.ParseFloat(r.PositionAmt)) > 1e-8 {
+			t.Fatalf("not flat: %s", r.PositionAmt)
+		}
+	}
+	left, err := c.OpenOrders(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("leftover orders: %+v", left)
+	}
+	_ = config.HardMaxLeverage
+}
+
+func TestTestnetGuardianNakedPositionWhenInternalNil(t *testing.T) {
+	c := requireSignedTestnet(t)
+	svc := execution.New(c)
+	g := New(c, svc)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_ = svc.FlattenAll(ctx)
+
+	bt, err := c.BookTicker(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := binanceex.ParseFloat(bt.AskPrice)
+	qty := microQty(t, c, last)
+	res, err := svc.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: qty, LimitPrice: last})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chk := g.Verify(ctx, nil)
+	if chk.OK {
+		_ = svc.FlattenAll(ctx)
+		t.Fatal("guardian should detect naked exchange position when internal openPos is nil")
+	}
+	if err := g.HandleFailure(ctx, nil, chk); err != nil {
+		t.Fatalf("auto flatten: %v", err)
+	}
+	_ = res
+	if err := svc.FlattenAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

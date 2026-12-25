@@ -2,8 +2,10 @@ package exit
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"encore.app/binanceex"
 	"encore.app/execution"
 	"encore.app/guardian"
 	"encore.app/market"
@@ -15,12 +17,12 @@ type Manager struct {
 }
 
 type TickInput struct {
-	Pos       *guardian.InternalPosition
-	Mark      float64
-	ATR       float64
-	RiskUSD   float64
-	CVDFlip   bool
-	StaleHrs  float64
+	Pos      *guardian.InternalPosition
+	Mark     float64
+	ATR      float64
+	RiskUSD  float64
+	CVDFlip  bool
+	StaleHrs float64
 }
 
 type Action struct {
@@ -79,26 +81,79 @@ func (m *Manager) Apply(ctx context.Context, pos *guardian.InternalPosition, act
 	if m == nil || m.Execution == nil || pos == nil {
 		return nil
 	}
-	if act.ClosePct > 0 {
-		qty := pos.RemainingQty
-		if qty <= 0 {
-			qty = pos.Quantity
+	if pos.Paper {
+		if act.ClosePct > 0 {
+			if act.ClosePct < 1 {
+				pos.RemainingQty = pos.Quantity * (1 - act.ClosePct)
+				pos.PartialPct = act.ClosePct
+			} else {
+				pos.RemainingQty = 0
+			}
 		}
+		if act.UpdateStop && act.NewStop > 0 {
+			pos.StopPrice = act.NewStop
+		}
+		pos.ExitPhase = act.Phase
+		return nil
+	}
+
+	remain := pos.RemainingQty
+	if remain <= 0 {
+		remain = pos.Quantity
+	}
+
+	if act.ClosePct > 0 {
+		qty := remain
 		if act.ClosePct < 1 {
-			qty = qty * act.ClosePct
+			qty = remain * act.ClosePct
+			if m.Execution.Client != nil {
+				if f, err := m.Execution.Client.SymbolFilters(pos.Symbol); err == nil {
+					_, rounded, err := binanceex.RoundDownToStep(qty, f.StepSize)
+					if err == nil {
+						qty = rounded
+					}
+				}
+			}
+		}
+		if err := m.Execution.CancelProtectiveOrders(ctx, pos.Symbol); err != nil {
+			return err
 		}
 		if err := m.Execution.EmergencyClose(ctx, pos.Symbol, pos.Side, qty); err != nil {
 			return err
 		}
 		if act.ClosePct < 1 {
-			pos.RemainingQty = pos.Quantity * (1 - act.ClosePct)
+			pos.RemainingQty = remain - qty
+			if pos.RemainingQty < 0 {
+				pos.RemainingQty = 0
+			}
 			pos.PartialPct = act.ClosePct
 		} else {
 			pos.RemainingQty = 0
+			if err := m.Execution.CancelProtectiveOrders(ctx, pos.Symbol); err != nil {
+				return err
+			}
+			pos.ExitPhase = act.Phase
+			return nil
 		}
 	}
-	if act.UpdateStop && act.NewStop > 0 {
-		pos.StopPrice = act.NewStop
+
+	if (act.UpdateStop && act.NewStop > 0) || (act.ClosePct > 0 && act.ClosePct < 1) {
+		newStop := pos.StopPrice
+		if act.UpdateStop && act.NewStop > 0 {
+			newStop = act.NewStop
+		}
+		qty := pos.RemainingQty
+		if qty <= 0 {
+			qty = pos.Quantity
+		}
+		id, err := m.Execution.ReplaceStop(ctx, pos.Symbol, pos.Side, qty, newStop)
+		if err != nil {
+			_ = m.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, qty)
+			return fmt.Errorf("replace stop: %w", err)
+		}
+		pos.StopPrice = newStop
+		pos.StopOrderID = id
+		pos.HasStop = id > 0
 	}
 	pos.ExitPhase = act.Phase
 	return nil
@@ -109,16 +164,24 @@ func rMultiple(pos *guardian.InternalPosition, mark, riskUSD float64) float64 {
 		return 0
 	}
 	var pnl float64
+	qty := pos.Quantity
+	if pos.RemainingQty > 0 {
+		qty = pos.RemainingQty
+	}
 	if pos.Side == model.SideLong {
-		pnl = (mark - pos.EntryPrice) * pos.Quantity
+		pnl = (mark - pos.EntryPrice) * qty
 	} else {
-		pnl = (pos.EntryPrice - mark) * pos.Quantity
+		pnl = (pos.EntryPrice - mark) * qty
 	}
 	return pnl / riskUSD
 }
 
 func breakevenPlus(pos *guardian.InternalPosition, riskUSD, rOff float64) float64 {
-	dist := riskUSD / pos.Quantity * rOff
+	qty := pos.Quantity
+	if qty <= 0 {
+		return pos.EntryPrice
+	}
+	dist := riskUSD / qty * rOff
 	if pos.Side == model.SideLong {
 		return pos.EntryPrice + dist
 	}

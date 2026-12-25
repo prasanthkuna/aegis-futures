@@ -76,7 +76,7 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 			fired = &s
 		}
 		if canTrade {
-			rt.tryEnterCoreSwing(ctx, sig)
+			_ = rt.tryEnterCoreSwing(ctx, sig)
 			rt.publishCoreSwingRank(ctx, now, canTrade, block, fired)
 			return
 		}
@@ -169,10 +169,34 @@ func paperLiveLabel() string {
 	return "live"
 }
 
-func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) {
+func (rt *Runtime) executeCoreSwing(ctx context.Context, symbol string) error {
+	out := rt.LastRank()
+	var target *model.ProSignal
+	for i := range out.Universe {
+		if out.Universe[i].Symbol == symbol {
+			target = &out.Universe[i]
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("symbol not in core swing universe")
+	}
+	if target.Side == "" {
+		return fmt.Errorf("no core swing side for %s", symbol)
+	}
+	rt.mu.RLock()
+	hasPos := rt.openPos != nil
+	rt.mu.RUnlock()
+	if hasPos {
+		return fmt.Errorf("already in position")
+	}
+	return rt.tryEnterCoreSwing(ctx, *target)
+}
+
+func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) error {
 	spec, ok := config.CoreSwingSpecFor(sig.Symbol)
 	if !ok {
-		return
+		return fmt.Errorf("no core swing spec for %s", sig.Symbol)
 	}
 	side := sig.Side
 	rt.SetState(ctx, model.StateSetupFound, sig.Playbook)
@@ -183,12 +207,12 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) {
 	entry := st.LastPrice
 	if entry <= 0 {
 		rt.SetState(ctx, model.StateScanning, "no_price")
-		return
+		return fmt.Errorf("no_price")
 	}
 	h1, _, ok := rt.Hub.Candles1h(sig.Symbol)
 	if !ok {
 		rt.SetState(ctx, model.StateScanning, "no_1h")
-		return
+		return fmt.Errorf("no_1h")
 	}
 	atr := market.ATR(h1, 14)
 	cfg := config.Live.Get()
@@ -200,10 +224,10 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) {
 	} else {
 		stop = entry + stopDist
 	}
-	qty := execution.RiskQuantity(cfg.ActiveCapitalUSD, riskUSD, entry, stop, cfg.MaxLeverage)
-	if qty <= 0 {
+	qty, err := rt.sizedQty(ctx, entry, stop, riskUSD)
+	if err != nil {
 		rt.SetState(ctx, model.StateScanning, "invalid_qty")
-		return
+		return err
 	}
 	tp := execution.TakeProfitPrice(entry, side, spec.TargetRR, riskUSD, qty)
 
@@ -220,62 +244,52 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) {
 			TargetRR: spec.TargetRR, MaxHoldHours: float64(config.CoreSwingMaxHoldHrs),
 			Paper: true,
 		}
-		rt.mu.Lock()
-		rt.openPos = pos
-		rt.mu.Unlock()
+		rt.setOpenPos(pos)
+		rt.persistPosition(ctx, pos)
 		rt.Risk.IncTradesToday()
-		rt.Risk.SetOpenPositions(1)
+		rt.persistControl(ctx)
 		_ = rt.Telegram.Send(ctx, "PAPER_ENTRY", fmt.Sprintf("%s %s rr%.1f stopATR%.1f $%.2f risk",
 			sig.Symbol, sig.Playbook, spec.TargetRR, spec.StopATR, riskUSD))
 		rt.SetState(ctx, model.StateInPosition, sig.Symbol)
-		return
+		return nil
 	}
 
-	limitPx := entry
-	if side == model.SideLong {
-		limitPx = entry * 0.9999
-	} else {
-		limitPx = entry * 1.0001
+	if ok, reason := rt.Risk.AllowNewEntry(ctx); !ok {
+		rt.SetState(ctx, model.StateScanning, reason)
+		return fmt.Errorf("blocked: %s", reason)
 	}
 
 	rt.SetState(ctx, model.StateEntryPending, sig.Symbol)
 	result, err := rt.Execution.PlacePostOnlyEntry(ctx, execution.EntryRequest{
-		Symbol: sig.Symbol, Side: side, Quantity: qty, LimitPrice: limitPx,
+		Symbol: sig.Symbol, Side: side, Quantity: qty, LimitPrice: entry,
 	})
 	if err != nil {
 		_ = rt.Telegram.Send(ctx, "ENTRY_MISSED", sig.Symbol+": "+err.Error())
 		rt.SetState(ctx, model.StateScanning, "entry_failed")
-		return
+		return err
 	}
 
 	rt.SetState(ctx, model.StateEntryFilled, sig.Symbol)
 	rt.SetState(ctx, model.StateStopPlacing, sig.Symbol)
-	sl, err := rt.Execution.PlaceStopMarket(ctx, sig.Symbol, side, result.FilledQty, stop)
-	if err != nil {
-		_ = rt.Telegram.Send(ctx, "STOP_PLACEMENT_FAILED", sig.Symbol)
-		_ = rt.Execution.EmergencyClose(ctx, sig.Symbol, side, result.FilledQty)
-		rt.Risk.Pause()
-		rt.SetState(ctx, model.StatePaused, "stop_failed")
-		return
-	}
-	_, _ = rt.Execution.PlaceTakeProfit(ctx, sig.Symbol, side, result.FilledQty, tp)
-
 	pos := &guardian.InternalPosition{
-		ID: 1, Symbol: sig.Symbol, Side: side,
+		Symbol: sig.Symbol, Side: side,
 		Quantity: result.FilledQty, RemainingQty: result.FilledQty,
 		EntryPrice: result.FilledPx, StopPrice: stop, TakeProfitPrice: tp,
-		HasStop: sl > 0, StopOrderID: sl, EntryTime: time.Now().UnixMilli(),
+		EntryTime: time.Now().UnixMilli(),
 		Playbook: sig.Playbook, StrengthAtEntry: 100, Session: "CORE_1H",
-		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD,
+		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
 		TargetRR: spec.TargetRR, MaxHoldHours: float64(config.CoreSwingMaxHoldHrs),
 	}
-	rt.mu.Lock()
-	rt.openPos = pos
-	rt.mu.Unlock()
+	rt.setOpenPos(pos)
+	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {
+		return err
+	}
 	rt.Risk.IncTradesToday()
+	rt.persistControl(ctx)
 	_ = rt.Telegram.Send(ctx, "CORE_ENTRY", fmt.Sprintf("%s %s rr%.1f stopATR%.1f $%.2f risk",
 		sig.Symbol, sig.Playbook, spec.TargetRR, spec.StopATR, riskUSD))
 	rt.SetState(ctx, model.StateInPosition, sig.Symbol)
+	return nil
 }
 
 func (rt *Runtime) manageCoreSwingPosition(ctx context.Context, pos *guardian.InternalPosition) {
@@ -307,12 +321,12 @@ func (rt *Runtime) manageCoreSwingPosition(ctx context.Context, pos *guardian.In
 	if err := rt.exitMgr.Apply(ctx, pos, act); err != nil {
 		return
 	}
+	rt.persistPosition(ctx, pos)
 	if act.ClosePct >= 1 || pos.RemainingQty <= 0 {
-		rt.mu.Lock()
-		rt.openPos = nil
-		rt.mu.Unlock()
-		rt.Risk.SetOpenPositions(0)
-		rt.SetState(ctx, model.StateScanning, act.Reason)
+		if !rt.clearIfFlat(ctx, pos, st.LastPrice, 0, act.Reason) {
+			rt.setOpenPos(pos)
+			return
+		}
 		_ = rt.Telegram.Send(ctx, "CORE_EXIT_"+act.Reason, pos.Symbol)
 	}
 }
@@ -323,10 +337,8 @@ func (rt *Runtime) closePaperCoreSwing(ctx context.Context, pos *guardian.Intern
 	}
 	t := rt.paper.Close(pos, mark, act.Reason)
 	rt.Risk.RecordClosePnL(t.NetPnL)
-	rt.mu.Lock()
-	rt.openPos = nil
-	rt.mu.Unlock()
-	rt.Risk.SetOpenPositions(0)
+	rt.setOpenPos(nil)
+	rt.persistControl(ctx)
 	rt.SetState(ctx, model.StateScanning, act.Reason)
 	_ = rt.Telegram.Send(ctx, "PAPER_EXIT_"+act.Reason,
 		fmt.Sprintf("%s net $%.2f (%.2fR) fees $%.2f", pos.Symbol, t.NetPnL, t.RMultiple, t.Fees))

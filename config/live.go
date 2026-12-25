@@ -5,6 +5,7 @@ import "sync"
 // Snapshot is the trading/risk config used by engine, strategy, and risk.
 type Snapshot struct {
 	TradingMode        string
+	AccountCapitalUSD  float64
 	ActiveCapitalUSD   float64
 	RiskPerTradeUSD    float64
 	MinTradeScore      float64
@@ -15,6 +16,7 @@ type Snapshot struct {
 	TargetTradesPerDay int
 	DailyHardStopUSD   float64
 	WeeklyHardStopUSD  float64
+	MarginType         string
 }
 
 // Live holds DB-backed settings; falls back to package defaults until loaded.
@@ -30,24 +32,20 @@ func init() {
 }
 
 func (l *liveSettings) ApplyDefaults() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.s = Snapshot{
-		TradingMode:        TradingModeAltScan,
-		ActiveCapitalUSD:   ActiveCapitalUSD,
-		RiskPerTradeUSD:   RiskPerTradeUSD,
-		MinTradeScore:     MinTradeScore,
-		MaxLeverage:       MaxLeverage,
-		MaxOpenPositions:  MaxOpenPositions,
-		MaxTradesPerDay:    MaxTradesPerDay,
-		MinTradesPerDay:    MinTradesPerDay,
-		TargetTradesPerDay: TargetTradesPerDay,
-		DailyHardStopUSD:   DailyHardStopUSD,
-		WeeklyHardStopUSD: WeeklyHardStopUSD,
-	}
+	l.Apply(LiveLockedProfile())
 }
 
 func (l *liveSettings) Apply(s Snapshot) {
+	if s.MaxLeverage == 0 {
+		s.MaxLeverage = MaxLeverage
+	}
+	s.MaxLeverage = CapLeverage(s.MaxLeverage)
+	if s.MarginType == "" {
+		s.MarginType = RequiredMarginType
+	}
+	if s.AccountCapitalUSD <= 0 {
+		s.AccountCapitalUSD = AccountCapitalUSD
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.s = s

@@ -5,7 +5,7 @@ const (
 	BTCProdRiskUSD         = 5.0
 	BTCProdMaxLeverage     = 5
 	BTCProdMaxTradesPerDay = 4 // grid best for net; 6/day overtrades in combo book
-	BTCProdActiveCapital   = 250.0
+	BTCProdActiveCapital   = 500.0
 	BTCProdTimeframeBars   = 12 // 12 × 5m = 1h
 	BTCProdRR              = 4.0
 	BTCProdStopATR         = 1.4

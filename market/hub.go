@@ -13,6 +13,8 @@ type Candle struct {
 	CloseTime                      time.Time
 }
 
+// SymbolState is a copyable market snapshot. Locks live on the Hub, not here,
+// so returning/passing SymbolState by value does not copy a mutex.
 type SymbolState struct {
 	Symbol         string
 	LastPrice      float64
@@ -25,46 +27,57 @@ type SymbolState struct {
 	TakerSellVol   float64
 	FlowUpdated    time.Time
 	// Binance context (OI/funding/positioning) — zero when unavailable.
-	OpenInterest        float64
+	OpenInterest      float64
 	OIDeltaPct        float64 // vs ~15m ago
-	FundingRate         float64
-	TakerBuySellRatio   float64
-	LongShortRatio      float64
-	mu             sync.RWMutex
+	FundingRate       float64
+	TakerBuySellRatio float64
+	LongShortRatio    float64
+}
+
+type lockedSymbol struct {
+	mu sync.RWMutex
+	st SymbolState
 }
 
 type Hub struct {
 	mu      sync.RWMutex
-	symbols map[string]*SymbolState
+	symbols map[string]*lockedSymbol
 	btc5m   []float64
 }
 
 func NewHub() *Hub {
-	return &Hub{symbols: make(map[string]*SymbolState)}
+	return &Hub{symbols: make(map[string]*lockedSymbol)}
 }
 
-func (h *Hub) Ensure(symbol string) *SymbolState {
+func (h *Hub) ensureLocked(symbol string) *lockedSymbol {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if st, ok := h.symbols[symbol]; ok {
 		return st
 	}
-	st := &SymbolState{Symbol: symbol, Candles5m: make([]Candle, 0, config.SwingLookback+2)}
+	st := &lockedSymbol{st: SymbolState{Symbol: symbol, Candles5m: make([]Candle, 0, config.SwingLookback+2)}}
 	h.symbols[symbol] = st
 	return st
 }
 
+// Ensure returns a pointer to live state. Callers must not retain it across Hub writes
+// without the Hub's snapshot API; it exists for internal/bootstrap use.
+func (h *Hub) Ensure(symbol string) *SymbolState {
+	ls := h.ensureLocked(symbol)
+	return &ls.st
+}
+
 func (h *Hub) OnAggTrade(t binanceex.AggTrade) {
-	st := h.Ensure(t.Symbol)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.LastPrice = t.Price
+	ls := h.ensureLocked(t.Symbol)
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.st.LastPrice = t.Price
 	if t.IsBuyer {
-		st.TakerBuyVol += t.Quantity * t.Price
+		ls.st.TakerBuyVol += t.Quantity * t.Price
 	} else {
-		st.TakerSellVol += t.Quantity * t.Price
+		ls.st.TakerSellVol += t.Quantity * t.Price
 	}
-	st.FlowUpdated = t.EventTime
+	ls.st.FlowUpdated = t.EventTime
 	if t.Symbol == "BTCUSDT" {
 		h.appendBTC(t.Price)
 	}
@@ -80,14 +93,14 @@ func (h *Hub) appendBTC(price float64) {
 }
 
 func (h *Hub) OnBookTicker(b binanceex.BookTicker) {
-	st := h.Ensure(b.Symbol)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.Bid, st.Ask = b.BidPrice, b.AskPrice
+	ls := h.ensureLocked(b.Symbol)
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.st.Bid, ls.st.Ask = b.BidPrice, b.AskPrice
 	if b.BidPrice > 0 && b.AskPrice > 0 {
 		mid := (b.BidPrice + b.AskPrice) / 2
-		st.SpreadBps = (b.AskPrice - b.BidPrice) / mid * 10000
-		st.LastPrice = mid
+		ls.st.SpreadBps = (b.AskPrice - b.BidPrice) / mid * 10000
+		ls.st.LastPrice = mid
 	}
 }
 
@@ -95,10 +108,10 @@ func (h *Hub) OnKline(k binanceex.Kline) {
 	if !k.Closed {
 		return
 	}
-	st := h.Ensure(k.Symbol)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.Candles5m = append(st.Candles5m, Candle{
+	ls := h.ensureLocked(k.Symbol)
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.st.Candles5m = append(ls.st.Candles5m, Candle{
 		Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
 		Volume: k.Volume, CloseTime: k.CloseTime,
 	})
@@ -106,8 +119,8 @@ func (h *Hub) OnKline(k binanceex.Kline) {
 	if config.IsCoreSwingMode() || isCoreSymbol(k.Symbol) {
 		max = config.CoreSwing5mKeep
 	}
-	if len(st.Candles5m) > max {
-		st.Candles5m = st.Candles5m[len(st.Candles5m)-max:]
+	if len(ls.st.Candles5m) > max {
+		ls.st.Candles5m = ls.st.Candles5m[len(ls.st.Candles5m)-max:]
 	}
 }
 
@@ -125,9 +138,9 @@ func (h *Hub) SeedCandles5m(symbol string, bars []binanceex.KlineBar) {
 	if len(bars) == 0 {
 		return
 	}
-	st := h.Ensure(symbol)
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	ls := h.ensureLocked(symbol)
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
 	out := make([]Candle, len(bars))
 	for i, b := range bars {
 		out[i] = Candle{
@@ -139,7 +152,7 @@ func (h *Hub) SeedCandles5m(symbol string, bars []binanceex.KlineBar) {
 	if len(out) > max {
 		out = out[len(out)-max:]
 	}
-	st.Candles5m = out
+	ls.st.Candles5m = out
 }
 
 // Candles1h returns resampled 1h bars and the latest 1h close time.
@@ -157,39 +170,39 @@ func (h *Hub) Candles1h(symbol string) ([]Candle, time.Time, bool) {
 }
 
 func (h *Hub) SetQuoteVolume(symbol string, vol float64) {
-	st := h.Ensure(symbol)
-	st.mu.Lock()
-	st.QuoteVolume24h = vol
-	st.mu.Unlock()
+	ls := h.ensureLocked(symbol)
+	ls.mu.Lock()
+	ls.st.QuoteVolume24h = vol
+	ls.mu.Unlock()
 }
 
 // SetMarketSnapshot seeds price/volume from REST (e.g. on universe refresh).
 func (h *Hub) SetMarketSnapshot(symbol string, price, quoteVol float64) {
-	st := h.Ensure(symbol)
-	st.mu.Lock()
+	ls := h.ensureLocked(symbol)
+	ls.mu.Lock()
 	if quoteVol > 0 {
-		st.QuoteVolume24h = quoteVol
+		ls.st.QuoteVolume24h = quoteVol
 	}
 	if price > 0 {
-		st.LastPrice = price
-		if st.Bid <= 0 || st.Ask <= 0 {
-			st.Bid, st.Ask = price, price
+		ls.st.LastPrice = price
+		if ls.st.Bid <= 0 || ls.st.Ask <= 0 {
+			ls.st.Bid, ls.st.Ask = price, price
 		}
 	}
-	st.mu.Unlock()
+	ls.mu.Unlock()
 }
 
 func (h *Hub) Snapshot(symbol string) (SymbolState, bool) {
 	h.mu.RLock()
-	st, ok := h.symbols[symbol]
+	ls, ok := h.symbols[symbol]
 	h.mu.RUnlock()
 	if !ok {
 		return SymbolState{}, false
 	}
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	cp := *st
-	cp.Candles5m = append([]Candle(nil), st.Candles5m...)
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	cp := ls.st
+	cp.Candles5m = append([]Candle(nil), ls.st.Candles5m...)
 	return cp, true
 }
 
@@ -210,12 +223,12 @@ func (h *Hub) BTC5mChangePct() float64 {
 func (h *Hub) ResetFlowOlderThan(cutoff time.Time) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for _, st := range h.symbols {
-		st.mu.Lock()
-		if st.FlowUpdated.Before(cutoff) {
-			st.TakerBuyVol, st.TakerSellVol = 0, 0
+	for _, ls := range h.symbols {
+		ls.mu.Lock()
+		if ls.st.FlowUpdated.Before(cutoff) {
+			ls.st.TakerBuyVol, ls.st.TakerSellVol = 0, 0
 		}
-		st.mu.Unlock()
+		ls.mu.Unlock()
 	}
 }
 

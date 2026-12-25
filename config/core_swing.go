@@ -57,9 +57,11 @@ func IsCoreSwingAggressive() bool { return coreSwingAggressive }
 func CoreSwingConservativeSnapshot() Snapshot {
 	return Snapshot{
 		TradingMode:       TradingModeCoreSwing,
-		ActiveCapitalUSD:  200,
+		AccountCapitalUSD: 500,
+		ActiveCapitalUSD:  500,
 		RiskPerTradeUSD:   4.0,
 		MaxLeverage:       5,
+		MarginType:        RequiredMarginType,
 		MaxOpenPositions:  1,
 		MaxTradesPerDay:   4,
 		MinTradesPerDay:   0,
@@ -74,9 +76,11 @@ func CoreSwingConservativeSnapshot() Snapshot {
 func CoreSwingAggressiveSnapshot() Snapshot {
 	return Snapshot{
 		TradingMode:       TradingModeCoreSwing,
-		ActiveCapitalUSD:  250,
+		AccountCapitalUSD: 500,
+		ActiveCapitalUSD:  500,
 		RiskPerTradeUSD:   5.0,
 		MaxLeverage:       5,
+		MarginType:        RequiredMarginType,
 		MaxOpenPositions:  1,
 		MaxTradesPerDay:   4,
 		MinTradesPerDay:   0,
