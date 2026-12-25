@@ -434,7 +434,7 @@ func (s *Store) LookupUnresolvedOrder(ctx context.Context, symbol string) (strin
 	var clientID string
 	err := s.db.QueryRow(ctx, `
 		SELECT client_order_id FROM orders
-		WHERE symbol=$1 AND intent_state IN ('PENDING', 'UNKNOWN')
+		WHERE symbol=$1 AND reduce_only=false AND intent_state IN ('PENDING', 'UNKNOWN')
 		ORDER BY created_at DESC LIMIT 1
 	`, symbol).Scan(&clientID)
 	if err == sql.ErrNoRows {

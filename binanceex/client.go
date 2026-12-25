@@ -41,6 +41,23 @@ func (c *Client) Network() Network {
 	return c.net
 }
 
+// HTTPClient returns the REST client used for signed and public calls.
+func (c *Client) HTTPClient() *http.Client {
+	if c == nil {
+		return nil
+	}
+	return c.httpClient
+}
+
+// SetHTTPClient replaces the REST client. Integration tests use this to wrap
+// the real Demo transport without substituting a mock exchange.
+func (c *Client) SetHTTPClient(h *http.Client) {
+	if c == nil || h == nil {
+		return
+	}
+	c.httpClient = h
+}
+
 func (c *Client) HasCredentials() bool {
 	return c != nil && strings.TrimSpace(c.key) != "" && strings.TrimSpace(c.secret) != ""
 }
@@ -401,6 +418,23 @@ func (c *Client) UserTradesSince(ctx context.Context, symbol string, orderID, st
 		return nil, err
 	}
 	var out []UserTrade
+	return out, json.Unmarshal(body, &out)
+}
+
+// AllOrdersSince returns recent USDⓈ-M orders for symbol, including filled,
+// canceled, and expired orders. Used to match UNKNOWN client IDs to fills.
+func (c *Client) AllOrdersSince(ctx context.Context, symbol string, startTimeMs int64) ([]OrderResponse, error) {
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	if startTimeMs > 0 {
+		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
+	}
+	p.Set("limit", "1000")
+	body, err := c.Get(ctx, "/fapi/v1/allOrders", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out []OrderResponse
 	return out, json.Unmarshal(body, &out)
 }
 

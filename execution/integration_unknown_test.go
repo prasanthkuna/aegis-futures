@@ -5,6 +5,10 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +81,135 @@ func openJournal(t *testing.T) (*ledger.Store, *sql.DB) {
 	return ledger.NewSQL(ledger.SQLFromStdlib(db)), db
 }
 
+func flattenLeftoverDemoPosition(t *testing.T, c *binanceex.Client, symbol string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := c.LoadExchangeFilters(ctx); err != nil {
+		t.Logf("flatten leftover exchangeInfo: %v", err)
+	}
+	risks, err := c.PositionRisk(ctx, symbol)
+	if err != nil {
+		t.Logf("flatten leftover positionRisk: %v", err)
+		return
+	}
+	f, ferr := c.SymbolFilters(symbol)
+	for _, r := range risks {
+		if r.Symbol != symbol {
+			continue
+		}
+		amt := binanceex.ParseFloat(r.PositionAmt)
+		if math.Abs(amt) < 1e-12 {
+			continue
+		}
+		side := "SELL"
+		if amt < 0 {
+			side = "BUY"
+		}
+		qtyStr := binanceex.FormatQty(math.Abs(amt), 8)
+		if ferr == nil {
+			if q, _, _, _, nerr := binanceex.NormalizeOrderQtyPrice(f, math.Abs(amt), 0, true); nerr == nil {
+				qtyStr = q
+			}
+		}
+		p := url.Values{}
+		p.Set("symbol", symbol)
+		p.Set("side", side)
+		p.Set("type", "MARKET")
+		p.Set("reduceOnly", "true")
+		p.Set("quantity", qtyStr)
+		p.Set("newClientOrderId", fmt.Sprintf("manualx_%d", time.Now().UnixMilli()))
+		if _, err := c.PlaceOrder(ctx, p); err != nil {
+			t.Logf("flatten leftover %s qty=%s: %v", symbol, qtyStr, err)
+		}
+	}
+}
+
+func cancelDemoOpenOrders(t *testing.T, c *binanceex.Client, symbol string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	orders, err := c.OpenOrders(ctx, symbol)
+	if err == nil {
+		for _, o := range orders {
+			_ = c.CancelOrder(ctx, o.Symbol, o.OrderID)
+		}
+	}
+	algos, err := c.OpenAlgoOrders(ctx, symbol)
+	if err == nil {
+		for _, o := range algos {
+			_ = c.CancelAlgoOrder(ctx, o.AlgoID)
+		}
+	}
+}
+
+func prepareSignedDemoSymbol(t *testing.T, c *binanceex.Client, svc *Service, db *sql.DB, symbol string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	flattenLeftoverDemoPosition(t, c, symbol)
+	cancelDemoOpenOrders(t, c, symbol)
+	if svc != nil {
+		_ = svc.CancelOwnedOrders(ctx, symbol)
+	}
+	if db != nil {
+		_, _ = db.Exec(`DELETE FROM orders WHERE symbol=$1 AND intent_state IN ('PENDING','UNKNOWN')`, symbol)
+	}
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		if svc != nil {
+			_ = svc.FlattenOwned(cctx)
+			_ = svc.CancelOwnedOrders(cctx, symbol)
+		}
+		flattenLeftoverDemoPosition(t, c, symbol)
+		cancelDemoOpenOrders(t, c, symbol)
+		if db != nil {
+			_, _ = db.Exec(`DELETE FROM orders WHERE symbol=$1 AND created_at > NOW() - INTERVAL '15 minutes' AND (client_order_id LIKE 'ae_%' OR client_order_id LIKE 'fl_%' OR client_order_id LIKE 'sl_%' OR client_order_id LIKE 'tp_%')`, symbol)
+		}
+	})
+}
+
+type timeoutPOSTOrderTransport struct {
+	base http.RoundTripper
+}
+
+func (t timeoutPOSTOrderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.Path == "/fapi/v1/order" {
+		ctx, cancel := context.WithTimeout(req.Context(), time.Nanosecond)
+		defer cancel()
+		clone := req.Clone(ctx)
+		base := t.base
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		return base.RoundTrip(clone)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+func wrapTimeoutPOSTOrder(c *binanceex.Client) func() {
+	orig := c.HTTPClient()
+	var base http.RoundTripper
+	timeout := 15 * time.Second
+	if orig != nil {
+		base = orig.Transport
+		if orig.Timeout > 0 {
+			timeout = orig.Timeout
+		}
+	}
+	c.SetHTTPClient(&http.Client{Timeout: timeout, Transport: timeoutPOSTOrderTransport{base: base}})
+	return func() {
+		if orig != nil {
+			c.SetHTTPClient(orig)
+		}
+	}
+}
+
 func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 	c := signedClient(t)
 	store, db := openJournal(t)
@@ -84,6 +217,7 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 	lockDemoAccount(t, db)
 	svc := New(c)
 	svc.SetJournal(ledger.Journal{Store: store})
+	prepareSignedDemoSymbol(t, c, svc, db, "BTCUSDT")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	_ = svc.FlattenOwned(ctx)
@@ -102,10 +236,16 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 	}
 	last := binanceex.ParseFloat(bt.AskPrice)
 
-	var started time.Time
+	started := time.Now().UTC()
+	t.Cleanup(func() {
+		_, _ = db.Exec(`
+			DELETE FROM orders
+			WHERE symbol='BTCUSDT' AND created_at >= $1
+			  AND (client_order_id LIKE 'ae_%' OR client_order_id LIKE 'fl_%' OR client_order_id LIKE 'sl_%' OR client_order_id LIKE 'tp_%')
+		`, started.Add(-time.Second))
+	})
 	timeoutCtx, cancelNow := context.WithTimeout(ctx, time.Nanosecond)
 	defer cancelNow()
-	started = time.Now().UTC()
 	_, err = svc.PlaceEntry(timeoutCtx, EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002, LimitPrice: last})
 	if err == nil {
 		_ = svc.FlattenOwned(ctx)
@@ -120,13 +260,6 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 	`, started.Add(-time.Second)).Scan(&first, &firstState); qerr != nil {
 		t.Fatalf("timeout path persisted no client order id; err=%v query=%v", err, qerr)
 	}
-	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM orders WHERE client_order_id=$1`, first)
-		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer ccancel()
-		_ = svc.FlattenOwned(cctx)
-		_ = svc.CancelOwnedOrders(cctx, "BTCUSDT")
-	})
 	if firstState != StateUnknown && firstState != StatePending && firstState != StateFilled {
 		t.Fatalf("intent state=%s err=%v", firstState, err)
 	}
@@ -147,7 +280,7 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	var resolved string
 	var status string
 	for time.Now().Before(deadline) {

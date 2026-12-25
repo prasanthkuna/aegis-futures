@@ -5,7 +5,9 @@ package guardian
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,16 +73,65 @@ func attachJournal(t *testing.T, svc *execution.Service) *sql.DB {
 		t.Fatalf("demo account lock: %v", err)
 	}
 	svc.SetJournal(ledger.Journal{Store: ledger.NewSQL(ledger.SQLFromStdlib(db))})
+	flattenLeftoverDemoPosition(t, svc.Client, "BTCUSDT")
+	_, _ = db.Exec(`DELETE FROM orders WHERE symbol='BTCUSDT' AND intent_state IN ('PENDING','UNKNOWN')`)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = svc.FlattenOwned(ctx)
 		_ = svc.CancelOwnedOrders(ctx, "")
+		flattenLeftoverDemoPosition(t, svc.Client, "BTCUSDT")
+		_, _ = db.Exec(`DELETE FROM orders WHERE symbol='BTCUSDT' AND created_at > NOW() - INTERVAL '15 minutes' AND (client_order_id LIKE 'ae_%' OR client_order_id LIKE 'fl_%' OR client_order_id LIKE 'sl_%' OR client_order_id LIKE 'tp_%')`)
 		ledger.ReleaseAdvisoryLock(demoConn, ledger.DemoAccountLockKey)
 		ledger.ReleaseAdvisoryLock(lockConn, ledger.TestDBLockKey)
 		_ = db.Close()
 	})
 	return db
+}
+
+func flattenLeftoverDemoPosition(t *testing.T, c *binanceex.Client, symbol string) {
+	t.Helper()
+	if c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_ = c.LoadExchangeFilters(ctx)
+	risks, err := c.PositionRisk(ctx, symbol)
+	if err != nil {
+		t.Logf("flatten leftover positionRisk: %v", err)
+		return
+	}
+	f, ferr := c.SymbolFilters(symbol)
+	for _, r := range risks {
+		if r.Symbol != symbol {
+			continue
+		}
+		amt := binanceex.ParseFloat(r.PositionAmt)
+		if math.Abs(amt) < 1e-12 {
+			continue
+		}
+		side := "SELL"
+		if amt < 0 {
+			side = "BUY"
+		}
+		qtyStr := binanceex.FormatQty(math.Abs(amt), 8)
+		if ferr == nil {
+			if q, _, _, _, nerr := binanceex.NormalizeOrderQtyPrice(f, math.Abs(amt), 0, true); nerr == nil {
+				qtyStr = q
+			}
+		}
+		p := url.Values{}
+		p.Set("symbol", symbol)
+		p.Set("side", side)
+		p.Set("type", "MARKET")
+		p.Set("reduceOnly", "true")
+		p.Set("quantity", qtyStr)
+		p.Set("newClientOrderId", fmt.Sprintf("manualx_%d", time.Now().UnixMilli()))
+		if _, err := c.PlaceOrder(ctx, p); err != nil {
+			t.Logf("flatten leftover %s qty=%s: %v", symbol, qtyStr, err)
+		}
+	}
 }
 
 func microQty(t *testing.T, c *binanceex.Client, price float64) float64 {

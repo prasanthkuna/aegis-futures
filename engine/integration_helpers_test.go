@@ -5,6 +5,9 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,4 +135,69 @@ func newLiveRuntime(t *testing.T, db *sql.DB, execClient, marketClient *binancee
 	ex.SetJournal(ledger.Journal{Store: store})
 	g := guardian.New(execClient, ex)
 	return NewRuntime(hub, uni, r, ex, g, store, alerts.NewTelegram("", ""), nil, marketClient)
+}
+
+func flattenLeftoverDemoPosition(t *testing.T, c *binanceex.Client, symbol string) {
+	t.Helper()
+	if c == nil || !c.HasCredentials() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_ = c.LoadExchangeFilters(ctx)
+	risks, err := c.PositionRisk(ctx, symbol)
+	if err != nil {
+		t.Logf("flatten leftover positionRisk: %v", err)
+		return
+	}
+	f, ferr := c.SymbolFilters(symbol)
+	for _, r := range risks {
+		if r.Symbol != symbol {
+			continue
+		}
+		amt := binanceex.ParseFloat(r.PositionAmt)
+		if math.Abs(amt) < 1e-12 {
+			continue
+		}
+		side := "SELL"
+		if amt < 0 {
+			side = "BUY"
+		}
+		qtyStr := binanceex.FormatQty(math.Abs(amt), 8)
+		if ferr == nil {
+			if q, _, _, _, nerr := binanceex.NormalizeOrderQtyPrice(f, math.Abs(amt), 0, true); nerr == nil {
+				qtyStr = q
+			}
+		}
+		p := url.Values{}
+		p.Set("symbol", symbol)
+		p.Set("side", side)
+		p.Set("type", "MARKET")
+		p.Set("reduceOnly", "true")
+		p.Set("quantity", qtyStr)
+		p.Set("newClientOrderId", fmt.Sprintf("manualx_%d", time.Now().UnixMilli()))
+		if _, err := c.PlaceOrder(ctx, p); err != nil {
+			t.Logf("flatten leftover %s qty=%s: %v", symbol, qtyStr, err)
+		}
+	}
+}
+
+func prepareSignedDemoSymbol(t *testing.T, c *binanceex.Client, svc *execution.Service, db *sql.DB, symbol string) {
+	t.Helper()
+	flattenLeftoverDemoPosition(t, c, symbol)
+	if db != nil {
+		_, _ = db.Exec(`DELETE FROM orders WHERE symbol=$1 AND intent_state IN ('PENDING','UNKNOWN')`, symbol)
+	}
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		if svc != nil {
+			_ = svc.FlattenOwned(cctx)
+			_ = svc.CancelOwnedOrders(cctx, symbol)
+		}
+		flattenLeftoverDemoPosition(t, c, symbol)
+		if db != nil {
+			_, _ = db.Exec(`DELETE FROM orders WHERE symbol=$1 AND created_at > NOW() - INTERVAL '15 minutes' AND (client_order_id LIKE 'ae_%' OR client_order_id LIKE 'fl_%' OR client_order_id LIKE 'sl_%' OR client_order_id LIKE 'tp_%')`, symbol)
+		}
+	})
 }

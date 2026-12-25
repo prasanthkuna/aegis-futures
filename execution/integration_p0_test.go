@@ -37,6 +37,7 @@ func TestAvailableCapitalZeroOrUnreadableFailsClosed(t *testing.T) {
 	defer db.Close()
 	lockDemoAccount(t, db)
 	_ = store
+	prepareSignedDemoSymbol(t, c, nil, db, "BTCUSDT")
 
 	acct, err := c.Account(ctx)
 	if err != nil {
@@ -73,16 +74,10 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	lockDemoAccount(t, db)
 	svc := New(c)
 	svc.SetJournal(ledger.Journal{Store: store})
+	prepareSignedDemoSymbol(t, c, svc, db, "BTCUSDT")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	_ = svc.FlattenOwned(ctx)
-	t.Cleanup(func() {
-		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer ccancel()
-		_ = svc.FlattenOwned(cctx)
-		_ = svc.CancelOwnedOrders(cctx, "BTCUSDT")
-		_, _ = db.Exec(`DELETE FROM orders WHERE symbol='BTCUSDT' AND client_order_id LIKE 'fl_%' AND created_at > NOW() - INTERVAL '10 minutes'`)
-	})
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +95,9 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	}
 
 	started := time.Now().UTC()
-	timeoutCtx, cancelNow := context.WithTimeout(ctx, time.Nanosecond)
-	defer cancelNow()
-	flatErr := svc.EmergencyFlatten(timeoutCtx, "BTCUSDT", model.SideLong, res.FilledQty)
+	restoreHTTP := wrapTimeoutPOSTOrder(c)
+	flatErr := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+	restoreHTTP()
 	if flatErr == nil {
 		t.Fatal("expected UNKNOWN/timeout on close")
 	}
@@ -141,15 +136,10 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 	lockDemoAccount(t, db)
 	svc := New(c)
 	svc.SetJournal(ledger.Journal{Store: store})
+	prepareSignedDemoSymbol(t, c, svc, db, "BTCUSDT")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	_ = svc.FlattenOwned(ctx)
-	t.Cleanup(func() {
-		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer ccancel()
-		_ = svc.FlattenOwned(cctx)
-		_ = svc.CancelOwnedOrders(cctx, "BTCUSDT")
-	})
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +158,9 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 
-	timeoutCtx, cancelNow := context.WithTimeout(ctx, time.Nanosecond)
-	defer cancelNow()
-	_ = svc.EmergencyFlatten(timeoutCtx, "BTCUSDT", model.SideLong, res.FilledQty)
+	restoreHTTP := wrapTimeoutPOSTOrder(c)
+	_ = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+	restoreHTTP()
 
 	liveQty, _, err := svc.exchangePosition(ctx, "BTCUSDT")
 	if err != nil {
@@ -207,7 +197,7 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 	if filled <= 0 {
 		t.Fatalf("close 200/response treated without executedQty: %+v", ord)
 	}
-	liveQty, _, err = svc.exchangePosition(ctx, "BTCUSDT")
+	liveQty, err = svc.waitExchangeFlat(ctx, "BTCUSDT")
 	if err != nil {
 		t.Fatal(err)
 	}
