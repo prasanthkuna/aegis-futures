@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test:ui": "node tests/dashboard.e2e.cjs",
+    "test:state": "node --experimental-strip-types --test tests/state.test.mjs"
   },
   "dependencies": {
     "next": "^15.3.0",
@@ -16,6 +18,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "playwright": "1.62.1",
     "typescript": "^5.8.0"
   }
 }

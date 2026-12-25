@@ -1,52 +1,29 @@
-const TOKEN_KEY = "aegisAdminToken";
-
+const KEY = "aegisAdminToken";
+let memoryToken = "";
 export function getAdminToken(): string {
+  if (typeof window === "undefined") return "";
+  return memoryToken;
+}
+export function setAdminToken(token: string) {
+  memoryToken = token.trim();
   if (typeof window !== "undefined") {
-    const local = window.localStorage.getItem(TOKEN_KEY);
-    if (local && local.trim()) return local.trim();
+    // Remove the credential previously persisted by the legacy dashboard.
+    try { window.localStorage.removeItem(KEY); window.sessionStorage.removeItem(KEY); } catch { /* storage can be unavailable */ }
   }
-  return "";
 }
-
-export function setAdminToken(token: string): void {
-  if (typeof window === "undefined") return;
-  const v = token.trim();
-  if (!v) {
-    window.localStorage.removeItem(TOKEN_KEY);
-    return;
-  }
-  window.localStorage.setItem(TOKEN_KEY, v);
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); }
 }
-
-function authHeaders(): Record<string, string> {
-  const token = getAdminToken();
-  if (!token) return {};
-  return {
-    Authorization: `Bearer ${token}`,
-    "X-Aegis-Admin-Token": token,
-  };
-}
-
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/aegis${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeaders(),
-      ...init?.headers,
-    },
-    cache: "no-store",
-  });
+  const headers = new Headers(init?.headers);
+  const token = getAdminToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Content-Type", "application/json");
+  const res = await fetch(`/api/aegis${path}`, { ...init, headers, cache: "no-store", signal: init?.signal ?? AbortSignal.timeout(15000) });
   if (!res.ok) {
-    let detail = `${path} ${res.status}`;
-    try {
-      const body = (await res.json()) as { message?: string; error?: string };
-      if (body?.message) detail = body.message;
-      else if (body?.error) detail = body.error;
-    } catch {
-      /* keep status text */
-    }
-    throw new Error(detail);
+    let detail = `Request failed (${res.status})`;
+    try { const body = await res.json(); detail = body.message || body.error || detail; } catch { /* do not display raw HTML */ }
+    throw new ApiError(detail, res.status);
   }
-  return res.json() as Promise<T>;
+  return res.json();
 }

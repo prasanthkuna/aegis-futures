@@ -151,6 +151,10 @@ export type PositionLive = {
   partialPctDone: number;
   guardianStatus: string;
   paper?: boolean;
+  liquidationPrice?: number;
+  clientOrderId?: string;
+  stopOrderId?: number;
+  tpOrderId?: number;
 };
 
 export type PositionLiveData = {
@@ -219,6 +223,9 @@ export type BotStatus = {
   armed: boolean;
   universeSize: number;
   aggressive?: boolean;
+  liveExecutionWired?: boolean;
+  liveOrderAttempts?: number;
+  testnet?: boolean;
 };
 
 export type DashboardData = {
