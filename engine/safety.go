@@ -214,16 +214,28 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 		mode = "paper"
 	}
 	if rt.Ledger != nil {
-		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+		if err := rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: mode, ReconciliationStatus: "verified",
-		})
+		}); err != nil {
+			log.Printf("persist verified close %s: %v", pos.Symbol, err)
+			if !pos.Paper {
+				rt.markReconciling(ctx, pos, exitPx, net, reason)
+			}
+			return
+		}
 		if pos.ID > 0 {
-			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason)
+			if err := rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason); err != nil {
+				log.Printf("close verified position %s: %v", pos.Symbol, err)
+				if !pos.Paper {
+					rt.markReconciling(ctx, pos, exitPx, net, reason)
+				}
+				return
+			}
 		}
 	}
 	rt.Risk.RecordClosePnL(net)
@@ -237,8 +249,16 @@ func (rt *Runtime) markReconciling(ctx context.Context, pos *guardian.InternalPo
 	pos.Status = "reconciling"
 	pos.RemainingQty = 0
 	if rt.Ledger != nil && pos.ID > 0 {
-		if err := rt.Ledger.MarkPositionReconciling(ctx, pos.ID, exitPx, provisional, reason); err != nil {
-			log.Printf("persist reconciling %s: %v", pos.Symbol, err)
+		var persistErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			persistErr = rt.Ledger.MarkPositionReconciling(ctx, pos.ID, exitPx, provisional, reason)
+			if persistErr == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if persistErr != nil {
+			log.Printf("persist reconciling %s: %v", pos.Symbol, persistErr)
 		}
 	}
 	if rt.Risk != nil {
@@ -279,16 +299,22 @@ func (rt *Runtime) RetryReconcile(ctx context.Context, pos *guardian.InternalPos
 	}
 	reason := pos.Status
 	if rt.Ledger != nil {
-		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+		if err := rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: "live", ReconciliationStatus: "verified",
-		})
+		}); err != nil {
+			log.Printf("persist verified retry %s: %v", pos.Symbol, err)
+			return false
+		}
 		if pos.ID > 0 {
-			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason)
+			if err := rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason); err != nil {
+				log.Printf("close verified retry %s: %v", pos.Symbol, err)
+				return false
+			}
 		}
 	}
 	rt.Risk.RecordClosePnL(net)

@@ -206,8 +206,12 @@ func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res 
 		if pos != nil {
 			return g.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, remaining(pos))
 		}
-		if res.Symbol != "" && g.Execution.Owns(res.Symbol) {
-			return g.Execution.EmergencyFlatten(ctx, res.Symbol, "", 0)
+		if res.Symbol != "" {
+			ownedQty := g.Execution.OwnedQty(res.Symbol)
+			if ownedQty <= 0 {
+				return g.Execution.FlattenOwned(ctx)
+			}
+			return g.Execution.EmergencyFlatten(ctx, res.Symbol, "", ownedQty)
 		}
 		return g.Execution.FlattenOwned(ctx)
 	}

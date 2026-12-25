@@ -4,8 +4,10 @@ package guardian
 
 import (
 	"context"
+	"database/sql"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,10 @@ import (
 	"encore.app/binanceex"
 	"encore.app/config"
 	"encore.app/execution"
+	"encore.app/ledger"
 	"encore.app/model"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func requireSignedTestnet(t *testing.T) *binanceex.Client {
@@ -34,6 +39,36 @@ func requireSignedTestnet(t *testing.T) *binanceex.Client {
 		t.Fatalf("exchangeInfo: %v", err)
 	}
 	return c
+}
+
+func attachJournal(t *testing.T, svc *execution.Service) *sql.DB {
+	t.Helper()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://aegis:aegis@127.0.0.1:5432/aegis?sslmode=disable"
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("postgres: %v", err)
+	}
+	root := filepath.Join("..", "aegis", "migrations")
+	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+	svc.SetJournal(ledger.Journal{Store: ledger.NewSQL(ledger.SQLFromStdlib(db))})
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 func microQty(t *testing.T, c *binanceex.Client, price float64) float64 {
@@ -57,6 +92,7 @@ func microQty(t *testing.T, c *binanceex.Client, price float64) float64 {
 func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 	c := requireSignedTestnet(t)
 	svc := execution.New(c)
+	attachJournal(t, svc)
 	g := New(c, svc)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -168,6 +204,7 @@ func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 func TestTestnetGuardianNakedPositionWhenInternalNil(t *testing.T) {
 	c := requireSignedTestnet(t)
 	svc := execution.New(c)
+	attachJournal(t, svc)
 	g := New(c, svc)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

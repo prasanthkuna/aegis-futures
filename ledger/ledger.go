@@ -287,7 +287,7 @@ func (s *Store) ClosePosition(ctx context.Context, id int64, status string) erro
 
 func (s *Store) ClosePositionDetailed(ctx context.Context, id int64, status string, exitPx, realized, fees, funding float64, reason string) error {
 	if s == nil || s.db == nil {
-		return nil
+		return sql.ErrConnDone
 	}
 	if status == "" {
 		status = "closed"
@@ -449,7 +449,7 @@ func (s *Store) InsertFill(ctx context.Context, symbol string, price, qty, commi
 
 func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 	if s == nil || s.db == nil {
-		return nil
+		return sql.ErrConnDone
 	}
 	if t.Mode == "" {
 		t.Mode = "live"

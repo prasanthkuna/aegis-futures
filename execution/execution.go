@@ -245,6 +245,17 @@ func (s *Service) Owns(symbol string) bool {
 	return false
 }
 
+func (s *Service) OwnedQty(symbol string) float64 {
+	if s == nil {
+		return 0
+	}
+	qty, ok := s.ownedQty(symbol)
+	if !ok {
+		return 0
+	}
+	return qty
+}
+
 func (s *Service) OwnedSymbols() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,7 +322,7 @@ func metadataContext(ctx context.Context) (context.Context, context.CancelFunc) 
 
 func (s *Service) journalIntent(symbol, side, typ, clientID string, px, qty float64, reduceOnly bool) error {
 	if s.Journal == nil {
-		return nil
+		return fmt.Errorf("order journal unavailable")
 	}
 	if err := s.Journal.RecordIntent(symbol, side, typ, clientID, px, qty, reduceOnly); err != nil {
 		return fmt.Errorf("order journal intent write failed: %w", err)
@@ -321,7 +332,7 @@ func (s *Service) journalIntent(symbol, side, typ, clientID string, px, qty floa
 
 func (s *Service) journalOutcome(clientID, status, intent string, exchID int64, avg, filled, fees float64) error {
 	if s.Journal == nil {
-		return nil
+		return fmt.Errorf("order journal unavailable")
 	}
 	if err := s.Journal.RecordOutcome(clientID, status, intent, exchID, avg, filled, fees); err != nil {
 		return fmt.Errorf("order journal outcome write failed: %w", err)
@@ -359,7 +370,11 @@ func (s *Service) PlaceEntry(ctx context.Context, req EntryRequest) (*EntryResul
 		return nil, err
 	}
 
-	if unresolved := s.unresolvedClientID(req.Symbol); unresolved != "" {
+	unresolved, uerr := s.unresolvedClientID(req.Symbol)
+	if uerr != nil {
+		return nil, uerr
+	}
+	if unresolved != "" {
 		return s.reconcileExisting(ctx, req, unresolved, qty, price)
 	}
 
@@ -425,17 +440,21 @@ func (s *Service) PlaceEntry(ctx context.Context, req EntryRequest) (*EntryResul
 	return nil, lastErr
 }
 
-func (s *Service) unresolvedClientID(symbol string) string {
+func (s *Service) unresolvedClientID(symbol string) (string, error) {
 	if id := s.pendingID(symbol); id != "" {
-		return id
+		return id, nil
 	}
-	if s.Journal != nil {
-		if id, err := s.Journal.LookupUnresolved(symbol); err == nil && id != "" {
-			s.setPending(symbol, id)
-			return id
-		}
+	if s.Journal == nil {
+		return "", fmt.Errorf("order journal unavailable")
 	}
-	return ""
+	id, err := s.Journal.LookupUnresolved(symbol)
+	if err != nil {
+		return "", fmt.Errorf("order journal unresolved lookup failed: %w", err)
+	}
+	if id != "" {
+		s.setPending(symbol, id)
+	}
+	return id, nil
 }
 
 func (s *Service) reconcileExisting(ctx context.Context, req EntryRequest, clientID string, qty, price float64) (*EntryResult, error) {
@@ -796,15 +815,16 @@ func (s *Service) EmergencyClose(ctx context.Context, symbol string, side model.
 
 func (s *Service) aegisCloseQty(symbol string, liveQty float64, liveSide, wantSide model.Side, wantQty float64) (float64, model.Side, bool) {
 	owned, hasOwned := s.ownedSnapshot(symbol)
-	tracked := wantQty
-	side := wantSide
-	if hasOwned && owned.Qty > 0 {
-		if tracked <= 0 || owned.Qty < tracked {
-			tracked = owned.Qty
-		}
-		if side == "" {
-			side = owned.Side
-		}
+	if !hasOwned || owned.Qty <= 0 {
+		return 0, "", false
+	}
+	tracked := owned.Qty
+	if wantQty > 0 && wantQty < tracked {
+		tracked = wantQty
+	}
+	side := owned.Side
+	if wantSide != "" && wantSide != owned.Side {
+		return 0, "", false
 	}
 	if tracked <= 0 {
 		return 0, "", false
@@ -839,15 +859,15 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		return fmt.Errorf("binance client not configured")
 	}
 	owned, hasOwned := s.ownedSnapshot(symbol)
-	if qty <= 0 && (!hasOwned || owned.Qty <= 0) {
+	if !hasOwned || owned.Qty <= 0 {
 		return nil
 	}
 	_ = s.CancelProtectiveOrders(ctx, symbol)
 	deadline := time.Now().Add(config.FlattenTimeout)
 	var lastErr error
-	remain := qty
-	if hasOwned && owned.Qty > 0 && (remain <= 0 || owned.Qty < remain) {
-		remain = owned.Qty
+	remain := owned.Qty
+	if qty > 0 && qty < remain {
+		remain = qty
 	}
 	startRemain := remain
 	for time.Now().Before(deadline) {
@@ -896,9 +916,15 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		p.Set("quantity", qtyStr)
 		if _, err := s.placeOrder(ctx, p); err != nil {
 			lastErr = err
-			_ = s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+			if jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0); jerr != nil {
+				return journalUnknownError(clientID, symbol, err, jerr)
+			}
 		} else {
-			_ = s.journalOutcome(clientID, StateFilled, StateFilled, 0, 0, rounded, 0)
+			if jerr := s.journalOutcome(clientID, StateFilled, StateFilled, 0, 0, rounded, 0); jerr != nil {
+				remain -= rounded
+				s.reduceOwned(symbol, rounded)
+				return jerr
+			}
 			remain -= rounded
 			s.reduceOwned(symbol, rounded)
 		}

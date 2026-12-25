@@ -18,6 +18,7 @@ import (
 func TestScopedKillLeavesUnrelatedSharedSymbolQuantity(t *testing.T) {
 	c := requireSignedTestnet(t)
 	svc := execution.New(c)
+	attachJournal(t, svc)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	_ = svc.FlattenOwned(ctx)
