@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,28 @@ func LoadLiveCosts(ctx context.Context, symbols []string, start, end time.Time) 
 	}
 	costMu.Lock()
 	loadedCost = &liveCosts{takerRate: rate, funding: funding}
+	costMu.Unlock()
+	return nil
+}
+
+// LoadPublicCosts installs a documented public taker rate and actual funding
+// events from Binance public history, for replays run without API credentials.
+func LoadPublicCosts(takerRate float64, funding map[string][]FundingEvent) error {
+	if takerRate <= 0 {
+		return fmt.Errorf("public taker rate must be > 0")
+	}
+	rows := make(map[string][]binanceex.FundingRate, len(funding))
+	for sym, evs := range funding {
+		for _, ev := range evs {
+			rows[sym] = append(rows[sym], binanceex.FundingRate{
+				Symbol: sym, FundingTime: ev.Time.UnixMilli(),
+				FundingRate: strconv.FormatFloat(ev.Rate, 'f', -1, 64),
+				MarkPrice:   strconv.FormatFloat(ev.MarkPrice, 'f', -1, 64),
+			})
+		}
+	}
+	costMu.Lock()
+	loadedCost = &liveCosts{takerRate: takerRate, funding: rows}
 	costMu.Unlock()
 	return nil
 }

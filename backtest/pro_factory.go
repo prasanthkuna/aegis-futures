@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -32,6 +33,17 @@ type ProRankedStrategy struct {
 	DSR               float64
 	Verdict           string
 	DedupedFrom       int
+	FrozenHash        string
+}
+
+// ProVariantSummary is the in-sample outcome of one grid variant (audit trail for N).
+type ProVariantSummary struct {
+	Name        string
+	Trades      int
+	NetPnL      float64
+	OOSNetPnL   float64
+	Fingerprint string
+	Err         string
 }
 
 // ProFactoryReport is the full funnel output.
@@ -39,15 +51,19 @@ type ProFactoryReport struct {
 	DatasetDays    int
 	DatasetSymbols int
 	DatasetBars    int
+	InSampleBars   int
 	CoarseTotal    int
+	VariantsTested int
 	SmokePassed    int
 	DedupedCount   int
 	WFASurvivors   int
 	StressPassed   int
 	HoldoutPassed  int
 	Promotable     int
+	HoldoutEvaluations int
 	Folds          []WFAFold
 	HoldoutStart   time.Time
+	Variants       []ProVariantSummary
 	Candidates     []ProRankedStrategy
 	Elapsed        time.Duration
 }
@@ -57,39 +73,66 @@ func RunProFactory(ctx context.Context, r *Runner, days int, topN int) (*ProFact
 	if r == nil {
 		r = NewRunner(nil)
 	}
-	start := time.Now()
 	days = r.Store.BestCacheDays(days)
-
 	ds, err := r.LoadDataset(ctx, days, true)
 	if err != nil {
 		return nil, err
 	}
-	folds := BuildWFAFolds(ds.Timeline, proWFAFolds, 0.55, proHoldoutFrac, 0.02)
+	return RunProFactoryOnDataset(ctx, r, ds, topN)
+}
+
+// RunProFactoryOnDataset runs the funnel on a preloaded dataset.
+//
+// Holdout discipline: the dataset is split chronologically into inSample (first
+// 85%) and untouchedHoldout (final 15%). Every grid run, smoke gate, dedupe,
+// ranking, walk-forward fold, stress test and the top-N freeze run on a copy of
+// the data truncated strictly before the holdout start, so no holdout bar can
+// influence selection. Only the frozen candidates are then replayed once on the
+// full series and scored on holdout trades; that result gates the verdict but is
+// never used to re-rank, replace or re-tune candidates.
+func RunProFactoryOnDataset(ctx context.Context, r *Runner, ds *Dataset, topN int) (*ProFactoryReport, error) {
+	if r == nil {
+		r = NewRunner(nil)
+	}
+	start := time.Now()
 	holdStart, holdEnd := HoldoutWindow(ds.Timeline, proHoldoutFrac)
+	inSample, err := TruncateDataset(ds, holdStart)
+	if err != nil {
+		return nil, fmt.Errorf("in-sample split: %w", err)
+	}
+	folds := BuildWFAFolds(inSample.Timeline, proWFAFolds, 0.55, 1.0, 0.02)
+	days := ds.Days
 
 	grid := GenerateLeanGrid(days)
-	trialN := len(grid)
-	fmt.Printf("Pro factory v2: %d lean configs on %dd / %d symbols / %d bars\n",
-		trialN, days, len(ds.All), len(ds.Timeline))
+	sort.Slice(grid, func(i, j int) bool { return grid[i].Name < grid[j].Name })
+	fmt.Printf("Pro factory v2: %d lean configs on %dd / %d symbols / %d bars (in-sample %d bars)\n",
+		len(grid), days, len(ds.All), len(ds.Timeline), len(inSample.Timeline))
 	fmt.Printf("  deleted: aggressive exit, ALL/MOMENTUM combos, u50, extra floors\n")
-	fmt.Printf("  WFA: %d folds need %d/4 (min $%.0f/fold) | holdout: tail %.0f%% need $%.0f PF>=%.2f\n",
+	fmt.Printf("  WFA: %d in-sample folds need %d/4 (min $%.0f/fold) | untouched holdout: tail %.0f%% need $%.0f PF>=%.2f\n",
 		len(folds), proWFAMinPasses, proWFAMinFoldPnL, (1-proHoldoutFrac)*100, proHoldoutMinPnL, proHoldoutMinPF)
 
 	report := &ProFactoryReport{
 		DatasetDays:    days,
 		DatasetSymbols: len(ds.All),
 		DatasetBars:    len(ds.Timeline),
-		CoarseTotal:    trialN,
+		InSampleBars:   len(inSample.Timeline),
+		CoarseTotal:    len(grid),
 		Folds:          folds,
 		HoldoutStart:   holdStart,
 	}
 
 	var smokeResults []Result
 	for i, cfg := range grid {
-		res, err := r.RunDataset(ds, cfg)
+		report.VariantsTested++
+		res, err := r.RunDataset(inSample, cfg)
 		if err != nil {
+			report.Variants = append(report.Variants, ProVariantSummary{Name: cfg.Name, Err: err.Error()})
 			continue
 		}
+		report.Variants = append(report.Variants, ProVariantSummary{
+			Name: cfg.Name, Trades: res.TradeCount, NetPnL: res.NetPnL, OOSNetPnL: res.OOSNetPnL,
+			Fingerprint: TradeFingerprint(*res),
+		})
 		if SmokeGate(*res) {
 			smokeResults = append(smokeResults, *res)
 		}
@@ -127,44 +170,53 @@ func RunProFactory(ctx context.Context, r *Runner, days int, topN int) (*ProFact
 
 		stressCfg := rs.Config
 		stressCfg.SlippageMult = proStressSlipMult
-		stressRes, err := r.RunDataset(ds, stressCfg)
+		stressRes, err := r.RunDataset(inSample, stressCfg)
 		if err != nil || stressRes.NetPnL <= 0 {
 			continue
 		}
 		report.StressPassed++
 
-		hold := rs.Result.OOSMetricsBetween(holdStart, holdEnd)
-		if !HoldoutGate(hold, proHoldoutMinPnL, proHoldoutMinPF, proHoldoutMinTrades) {
-			continue
-		}
-		report.HoldoutPassed++
-
 		sharpe := TradeSharpe(&rs.Result)
-		dsr := DeflatedSharpeRatio(sharpe, rs.Result.TradeCount, trialN)
-
-		pr := ProRankedStrategy{
-			RankedStrategy:   rs,
-			WFAPasses:        passes,
-			WFATotal:         len(folds),
-			WFAFoldPnL:       foldPnL,
-			StressNetPnL:     stressRes.NetPnL,
-			HoldoutPnL:       hold.OOSNetPnL,
-			HoldoutPF:        hold.OOSPF,
-			HoldoutTrades:    hold.OOSTrades,
-			HoldoutBySession: rs.Result.SessionPnLBetween(holdStart, holdEnd),
-			DSR:              dsr,
-			DedupedFrom:      len(smokeResults) - len(deduped) + 1,
-		}
-		pr.Verdict = proVerdict(pr)
-		if pr.Verdict == "PROMOTE" {
-			report.Promotable++
-		}
-		candidates = append(candidates, pr)
+		candidates = append(candidates, ProRankedStrategy{
+			RankedStrategy: rs,
+			WFAPasses:      passes,
+			WFATotal:       len(folds),
+			WFAFoldPnL:     foldPnL,
+			StressNetPnL:   stressRes.NetPnL,
+			DSR:            DeflatedSharpeRatio(sharpe, rs.Result.TradeCount, report.VariantsTested),
+			DedupedFrom:    len(smokeResults) - len(deduped) + 1,
+		})
 	}
 
+	// Freeze order and membership from in-sample evidence only.
 	sortProCandidates(candidates)
 	if topN > 0 && len(candidates) > topN {
 		candidates = candidates[:topN]
+	}
+	for i := range candidates {
+		candidates[i].FrozenHash = TradeFingerprint(candidates[i].Result)
+	}
+
+	for i := range candidates {
+		pr := &candidates[i]
+		full, err := r.RunDataset(ds, pr.Config)
+		report.HoldoutEvaluations++
+		if err != nil {
+			pr.Verdict = "REJECT"
+			continue
+		}
+		hold := full.OOSMetricsBetween(holdStart, holdEnd)
+		pr.HoldoutPnL = hold.OOSNetPnL
+		pr.HoldoutPF = hold.OOSPF
+		pr.HoldoutTrades = hold.OOSTrades
+		pr.HoldoutBySession = full.SessionPnLBetween(holdStart, holdEnd)
+		if HoldoutGate(hold, proHoldoutMinPnL, proHoldoutMinPF, proHoldoutMinTrades) {
+			report.HoldoutPassed++
+		}
+		pr.Verdict = proVerdict(*pr)
+		if pr.Verdict == "PROMOTE" {
+			report.Promotable++
+		}
 	}
 	report.Candidates = candidates
 	report.Elapsed = time.Since(start)
@@ -202,18 +254,10 @@ func sortProCandidates(c []ProRankedStrategy) {
 	}
 }
 
+// proRankKey orders candidates from in-sample evidence only (never holdout).
 func proRankKey(p ProRankedStrategy) float64 {
-	v := 0.0
-	switch p.Verdict {
-	case "PROMOTE":
-		v += 1000
-	case "SHADOW":
-		v += 500
-	case "WATCH":
-		v += 100
-	}
+	v := float64(p.WFAPasses) * 100
 	v += p.DSR * 50
-	v += p.HoldoutPnL * 2
 	v += p.Score
 	return v
 }
@@ -229,6 +273,8 @@ func FormatProFactoryReport(rep *ProFactoryReport) string {
 	b.WriteString(fmt.Sprintf("Funnel: %d lean → %d smoke → %d deduped → %d WFA → %d stress → %d holdout → %d PROMOTE\n",
 		rep.CoarseTotal, rep.SmokePassed, rep.DedupedCount,
 		rep.WFASurvivors, rep.StressPassed, rep.HoldoutPassed, rep.Promotable))
+	b.WriteString(fmt.Sprintf("Holdout discipline: selection on %d in-sample bars only | holdout from %s evaluated %d time(s) for frozen candidates | DSR N=%d variants\n",
+		rep.InSampleBars, rep.HoldoutStart.Format("2006-01-02 15:04"), rep.HoldoutEvaluations, rep.VariantsTested))
 
 	if len(rep.Candidates) == 0 {
 		b.WriteString("\nVERDICT: NO LIVE. Capital stays off.\n")
