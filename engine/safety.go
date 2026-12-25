@@ -101,14 +101,40 @@ func (rt *Runtime) flattenUntilFlat(ctx context.Context, pos *guardian.InternalP
 		qty = pos.Quantity
 	}
 	err := rt.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, qty)
-	live, qerr := rt.exchangeQty(ctx, pos.Symbol)
-	if qerr == nil && math.Abs(live) < 1e-12 {
+	if err == nil {
+		pos.RemainingQty = 0
 		return nil
 	}
-	if err != nil {
-		return err
+	live, qerr := rt.exchangeQty(ctx, pos.Symbol)
+	if qerr == nil && math.Abs(live) < 1e-12 {
+		pos.RemainingQty = 0
+		return nil
 	}
-	return fmt.Errorf("position still open on exchange qty=%.8f", live)
+	if qerr == nil && rt.Execution != nil && !rt.Execution.Owns(pos.Symbol) {
+		pos.RemainingQty = 0
+		return nil
+	}
+	return err
+}
+
+func aegisQtyClosedOnExchange(pos *guardian.InternalPosition, live float64) bool {
+	if pos == nil {
+		return math.Abs(live) < 1e-12
+	}
+	remain := pos.RemainingQty
+	if remain <= 0 {
+		remain = pos.Quantity
+	}
+	if remain <= 1e-12 {
+		return true
+	}
+	if pos.Side == model.SideLong {
+		return live+1e-9 < remain
+	}
+	if pos.Side == model.SideShort {
+		return live-1e-9 > -remain
+	}
+	return math.Abs(live) < 1e-12
 }
 
 func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPosition, exitPx float64, fees float64, reason string) {
@@ -126,6 +152,7 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 		gross = (pos.EntryPrice - exitPx) * qty
 	}
 	funding := 0.0
+	verified := pos.Paper
 	if !pos.Paper && rt.Execution != nil && rt.Execution.Client != nil {
 		var fill execution.CloseFill
 		var recErr error
@@ -137,6 +164,7 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 			time.Sleep(200 * time.Millisecond)
 		}
 		if recErr == nil && fill.ExitPrice > 0 {
+			verified = true
 			exitPx = fill.ExitPrice
 			if fill.Quantity > 0 {
 				qty = fill.Quantity
@@ -153,12 +181,27 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 			}
 		} else {
 			log.Printf("live close reconcile incomplete for %s: %v", pos.Symbol, recErr)
+			provisional := 0.0
 			if pos.Side == model.SideLong {
-				gross = (exitPx - pos.EntryPrice) * qty
+				provisional = (exitPx - pos.EntryPrice) * qty
 			} else {
-				gross = (pos.EntryPrice - exitPx) * qty
+				provisional = (pos.EntryPrice - exitPx) * qty
 			}
+			rt.markReconciling(ctx, pos, exitPx, provisional, reason)
+			return
 		}
+	} else if !pos.Paper {
+		provisional := 0.0
+		if pos.Side == model.SideLong {
+			provisional = (exitPx - pos.EntryPrice) * qty
+		} else {
+			provisional = (pos.EntryPrice - exitPx) * qty
+		}
+		rt.markReconciling(ctx, pos, exitPx, provisional, reason)
+		return
+	}
+	if !verified {
+		return
 	}
 	totalFees := pos.Fees + fees
 	net := gross - totalFees + funding
@@ -177,7 +220,7 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
-			Session: pos.Session, Mode: mode,
+			Session: pos.Session, Mode: mode, ReconciliationStatus: "verified",
 		})
 		if pos.ID > 0 {
 			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason)
@@ -185,6 +228,72 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	}
 	rt.Risk.RecordClosePnL(net)
 	rt.persistControl(ctx)
+}
+
+func (rt *Runtime) markReconciling(ctx context.Context, pos *guardian.InternalPosition, exitPx, provisional float64, reason string) {
+	if pos == nil {
+		return
+	}
+	pos.Status = "reconciling"
+	pos.RemainingQty = 0
+	if rt.Ledger != nil && pos.ID > 0 {
+		if err := rt.Ledger.MarkPositionReconciling(ctx, pos.ID, exitPx, provisional, reason); err != nil {
+			log.Printf("persist reconciling %s: %v", pos.Symbol, err)
+		}
+	}
+	if rt.Risk != nil {
+		rt.Risk.Pause()
+		rt.persistControl(ctx)
+	}
+	rt.SetState(ctx, model.StatePaused, "reconciling_close")
+}
+
+func (rt *Runtime) RetryReconcile(ctx context.Context, pos *guardian.InternalPosition) bool {
+	if pos == nil || pos.Paper || rt.Execution == nil {
+		return false
+	}
+	fill, err := rt.Execution.ReconcileClose(ctx, pos.Symbol, pos.Side, pos.EntryTime)
+	if err != nil || fill.ExitPrice <= 0 {
+		return false
+	}
+	qty := pos.Quantity
+	if fill.Quantity > 0 {
+		qty = fill.Quantity
+	}
+	exitPx := fill.ExitPrice
+	fees := fill.Fees
+	funding := fill.Funding
+	gross := fill.Realized
+	if gross == 0 {
+		if pos.Side == model.SideLong {
+			gross = (exitPx - pos.EntryPrice) * qty
+		} else {
+			gross = (pos.EntryPrice - exitPx) * qty
+		}
+	}
+	totalFees := pos.Fees + fees
+	net := gross - totalFees + funding
+	rMult := 0.0
+	if pos.RiskUSD > 0 {
+		rMult = net / pos.RiskUSD
+	}
+	reason := pos.Status
+	if rt.Ledger != nil {
+		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+			Symbol: pos.Symbol, Side: string(pos.Side),
+			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
+			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
+			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
+			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
+			Session: pos.Session, Mode: "live", ReconciliationStatus: "verified",
+		})
+		if pos.ID > 0 {
+			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason)
+		}
+	}
+	rt.Risk.RecordClosePnL(net)
+	rt.persistControl(ctx)
+	return true
 }
 
 func (rt *Runtime) persistPaperClose(ctx context.Context, pos *guardian.InternalPosition, t PaperTrade) {
@@ -218,12 +327,20 @@ func (rt *Runtime) clearIfFlat(ctx context.Context, pos *guardian.InternalPositi
 			log.Printf("clearIfFlat query: %v", err)
 			return false
 		}
-		if math.Abs(live) > 1e-12 {
+		stillOwned := rt.Execution != nil && rt.Execution.Owns(pos.Symbol)
+		if stillOwned && math.Abs(live) > 1e-12 && !aegisQtyClosedOnExchange(pos, live) {
+			return false
+		}
+		if stillOwned && math.Abs(live) > 1e-12 && pos.RemainingQty > 1e-12 {
 			return false
 		}
 		_ = rt.Execution.CancelProtectiveOrders(ctx, pos.Symbol)
 	}
 	rt.recordLiveClose(ctx, pos, exitPx, fees, reason)
+	if pos.Status == "reconciling" {
+		rt.setOpenPos(pos)
+		return true
+	}
 	rt.setOpenPos(nil)
 	rt.SetState(ctx, model.StateScanning, reason)
 	return true
@@ -336,12 +453,15 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 				RiskUSD: p.RiskUSD, Fees: p.Fees, Status: p.Status, Unprotected: p.Unprotected,
 				ExitPhase: "PROTECTED",
 			})
-			if !paper && rt.Execution != nil {
+			if !paper && rt.Execution != nil && p.Status != "reconciling" {
 				qty := p.RemainingQty
 				if qty <= 0 {
 					qty = p.Quantity
 				}
 				rt.Execution.RestoreOwned(p.Symbol, side, qty)
+			}
+			if p.Status == "reconciling" {
+				rt.Risk.Pause()
 			}
 		}
 		if paper && rt.paper != nil {

@@ -41,6 +41,10 @@ func (c *Client) Network() Network {
 	return c.net
 }
 
+func (c *Client) HasCredentials() bool {
+	return c != nil && strings.TrimSpace(c.key) != "" && strings.TrimSpace(c.secret) != ""
+}
+
 type Ticker24hr struct {
 	Symbol      string `json:"symbol"`
 	LastPrice   string `json:"lastPrice"`

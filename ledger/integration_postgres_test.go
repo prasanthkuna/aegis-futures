@@ -42,7 +42,7 @@ func openPG(t *testing.T) *sql.DB {
 func applyMigrations(t *testing.T, db *sql.DB) {
 	t.Helper()
 	root := filepath.Join("..", "aegis", "migrations")
-	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql"} {
+	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
 		body, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
@@ -59,7 +59,7 @@ func TestPostgresLedgerControlPositionTradeAndRestart(t *testing.T) {
 	applyMigrations(t, db)
 	store := NewSQL(SQLFromStdlib(db))
 	ctx := context.Background()
-	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening')`)
+	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening','reconciling')`)
 
 	eng := risk.NewEngine()
 	eng.Kill()
@@ -153,7 +153,7 @@ func TestPostgresStartupReconciliationLoadsKillAndOpenPosition(t *testing.T) {
 	applyMigrations(t, db)
 	store := NewSQL(SQLFromStdlib(db))
 	ctx := context.Background()
-	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening')`)
+	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening','reconciling')`)
 
 	eng := risk.NewEngine()
 	eng.Kill()

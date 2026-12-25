@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getAdminToken, setAdminToken } from "@/lib/api";
+import { loginOperator, logoutOperator, operatorSession } from "@/lib/api";
 import { fmtNum, fmtTime, fmtUsd, pnlClass } from "@/lib/format";
 import type { BotConfig, ClosedTrade, RiskEvent } from "@/lib/types";
 
@@ -39,9 +39,12 @@ export function OpsDrawer({
   onSave,
   busy,
 }: Props) {
-  const [tokenDraft, setTokenDraft] = useState("");
+  const [passwordDraft, setPasswordDraft] = useState("");
+  const [authed, setAuthed] = useState(false);
+  const [authMsg, setAuthMsg] = useState<string | null>(null);
   useEffect(() => {
-    if (open) setTokenDraft(getAdminToken());
+    if (!open) return;
+    operatorSession().then(setAuthed).catch(() => setAuthed(false));
   }, [open]);
 
   if (!open) return null;
@@ -153,15 +156,39 @@ export function OpsDrawer({
               </dl>
               <div className="config-fields">
                 <label>
-                  Admin token
+                  Operator password
                   <input
                     type="password"
-                    autoComplete="off"
-                    value={tokenDraft}
-                    onChange={(e) => setTokenDraft(e.target.value)}
-                    onBlur={() => setAdminToken(tokenDraft)}
+                    autoComplete="current-password"
+                    value={passwordDraft}
+                    onChange={(e) => setPasswordDraft(e.target.value)}
                   />
                 </label>
+                <button
+                  type="button"
+                  className="btn-go"
+                  disabled={busy}
+                  onClick={async () => {
+                    try {
+                      if (authed) {
+                        await logoutOperator();
+                        setAuthed(false);
+                        setAuthMsg("Signed out");
+                      } else {
+                        await loginOperator(passwordDraft);
+                        setAuthed(true);
+                        setPasswordDraft("");
+                        setAuthMsg("Operator session active");
+                      }
+                    } catch (e) {
+                      setAuthed(false);
+                      setAuthMsg(e instanceof Error ? e.message : "login failed");
+                    }
+                  }}
+                >
+                  {authed ? "Sign out" : "Sign in"}
+                </button>
+                {authMsg && <p className="drawer-reason">{authMsg}</p>}
                 <label>
                   Active capital
                   <input

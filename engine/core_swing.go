@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"encore.app/config"
@@ -41,7 +42,9 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 	pos := rt.openPos
 	rt.mu.RUnlock()
 	if pos != nil {
-		rt.manageCoreSwingPosition(ctx, pos)
+		if pos.Status != "reconciling" {
+			rt.manageCoreSwingPosition(ctx, pos)
+		}
 		rt.publishCoreSwingRank(ctx, now, canTrade, block, nil)
 		return
 	}
@@ -265,6 +268,12 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 	})
 	if err != nil {
 		_ = rt.Telegram.Send(ctx, "ENTRY_MISSED", sig.Symbol+": "+err.Error())
+		if execution.IsUnknown(err) || strings.Contains(err.Error(), "journal") {
+			rt.Risk.Pause()
+			rt.persistControl(ctx)
+			rt.SetState(ctx, model.StatePaused, "entry_unknown_or_journal")
+			return err
+		}
 		rt.SetState(ctx, model.StateScanning, "entry_failed")
 		return err
 	}

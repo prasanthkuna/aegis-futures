@@ -1,38 +1,46 @@
-const TOKEN_KEY = "aegisAdminToken";
-
-export function getAdminToken(): string {
-  if (typeof window !== "undefined") {
-    const local = window.localStorage.getItem(TOKEN_KEY);
-    if (local && local.trim()) return local.trim();
+export async function operatorSession(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/auth/session", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { authenticated?: boolean };
+    return !!body.authenticated;
+  } catch {
+    return false;
   }
-  return "";
 }
 
-export function setAdminToken(token: string): void {
-  if (typeof window === "undefined") return;
-  const v = token.trim();
-  if (!v) {
-    window.localStorage.removeItem(TOKEN_KEY);
-    return;
+export async function loginOperator(password: string): Promise<void> {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) {
+    let detail = `login ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body?.error) detail = body.error;
+    } catch {
+      /* keep status text */
+    }
+    throw new Error(detail);
   }
-  window.localStorage.setItem(TOKEN_KEY, v);
 }
 
-function authHeaders(): Record<string, string> {
-  const token = getAdminToken();
-  if (!token) return {};
-  return {
-    Authorization: `Bearer ${token}`,
-    "X-Aegis-Admin-Token": token,
-  };
+export async function logoutOperator(): Promise<void> {
+  await fetch("/api/auth/logout", {
+    method: "POST",
+    credentials: "same-origin",
+  });
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/aegis${path}`, {
     ...init,
+    credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
-      ...authHeaders(),
       ...init?.headers,
     },
     cache: "no-store",

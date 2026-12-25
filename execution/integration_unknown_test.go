@@ -54,7 +54,7 @@ func openJournal(t *testing.T) (*ledger.Store, *sql.DB) {
 		t.Fatalf("postgres: %v", err)
 	}
 	root := filepath.Join("..", "aegis", "migrations")
-	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql"} {
+	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
 		body, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)

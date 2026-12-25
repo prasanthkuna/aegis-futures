@@ -162,7 +162,10 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 	if pos.Side == model.SideShort {
 		signed = -want
 	}
-	if math.Abs(exchQty-signed) > 1e-6 {
+	sameDirection := (signed > 0 && exchQty > 0) || (signed < 0 && exchQty < 0)
+	if sameDirection && math.Abs(exchQty)+1e-9 >= math.Abs(signed) {
+		// Extra same-direction exchange qty is unrelated/manual size on the shared One-Way position.
+	} else if math.Abs(exchQty-signed) > 1e-6 {
 		return CheckResult{OK: false, Details: fmt.Sprintf("qty_mismatch internal=%.6f exchange=%.6f", signed, exchQty), Action: "emergency_close", Symbol: pos.Symbol}
 	}
 	if !pos.HasStop || pos.StopPrice <= 0 {
@@ -203,23 +206,8 @@ func (g *Service) HandleFailure(ctx context.Context, pos *InternalPosition, res 
 		if pos != nil {
 			return g.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, remaining(pos))
 		}
-		if res.Symbol != "" && g.Execution.Owns(res.Symbol) && g.Client != nil {
-			risks, err := g.Client.PositionRisk(ctx, res.Symbol)
-			if err != nil {
-				return err
-			}
-			for _, r := range risks {
-				amt := binanceex.ParseFloat(r.PositionAmt)
-				if math.Abs(amt) < 1e-12 {
-					continue
-				}
-				side := model.SideLong
-				if amt < 0 {
-					side = model.SideShort
-				}
-				qty := math.Abs(amt)
-				return g.Execution.EmergencyFlatten(ctx, r.Symbol, side, qty)
-			}
+		if res.Symbol != "" && g.Execution.Owns(res.Symbol) {
+			return g.Execution.EmergencyFlatten(ctx, res.Symbol, "", 0)
 		}
 		return g.Execution.FlattenOwned(ctx)
 	}

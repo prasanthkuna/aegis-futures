@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -122,6 +123,7 @@ func (rt *Runtime) Start(ctx context.Context) {
 	go rt.coinGlassLoop(ctx)
 	go rt.universeLoop(ctx)
 	go rt.unprotectedLoop(ctx)
+	go rt.reconcilingLoop(ctx)
 }
 
 func (rt *Runtime) loop(ctx context.Context) {
@@ -220,7 +222,7 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 			rt.mu.RLock()
 			pos := rt.openPos
 			rt.mu.RUnlock()
-			if pos != nil && pos.Paper {
+			if pos != nil && (pos.Paper || pos.Status == "reconciling") {
 				continue
 			}
 			if pos != nil {
@@ -276,6 +278,9 @@ func (rt *Runtime) scan(ctx context.Context) {
 	pos := rt.openPos
 	rt.mu.RUnlock()
 	if pos != nil {
+		if pos.Status == "reconciling" {
+			return
+		}
 		rt.managePosition(ctx, pos)
 		return
 	}
@@ -497,6 +502,12 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 	if err != nil {
 		_ = rt.Ledger.InsertMissedTrade(ctx, symbol, string(side), float64(sig.Strength)/100, err.Error())
 		_ = rt.Telegram.Send(ctx, "ENTRY_MISSED", symbol+": "+err.Error())
+		if execution.IsUnknown(err) || strings.Contains(err.Error(), "journal") {
+			rt.Risk.Pause()
+			rt.persistControl(ctx)
+			rt.SetState(ctx, model.StatePaused, "entry_unknown_or_journal")
+			return err
+		}
 		rt.SetState(ctx, model.StateScanning, "entry_failed")
 		return err
 	}
@@ -538,6 +549,50 @@ func (rt *Runtime) unprotectedLoop(ctx context.Context) {
 			}
 			if err := rt.flattenUntilFlat(ctx, pos); err == nil {
 				rt.clearIfFlat(ctx, pos, pos.EntryPrice, 0, "unprotected_flatten")
+			}
+		}
+	}
+}
+
+func (rt *Runtime) reconcilingLoop(ctx context.Context) {
+	t := time.NewTicker(config.GuardianInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pos := rt.OpenPosition()
+			if pos == nil || pos.Paper || pos.Status != "reconciling" {
+				if rt.Ledger != nil {
+					if rows, err := rt.Ledger.LoadReconcilingPositions(ctx); err == nil {
+						for _, p := range rows {
+							if p.Paper {
+								continue
+							}
+							side := model.SideLong
+							if p.Side == string(model.SideShort) {
+								side = model.SideShort
+							}
+							cand := &guardian.InternalPosition{
+								ID: p.ID, Symbol: p.Symbol, Side: side, Quantity: p.Quantity, RemainingQty: p.RemainingQty,
+								EntryPrice: p.EntryPrice, EntryTime: p.OpenedAt.UnixMilli(), Playbook: p.Playbook,
+								Paper: p.Paper, RiskUSD: p.RiskUSD, Fees: p.Fees, Status: "reconciling",
+							}
+							if rt.RetryReconcile(ctx, cand) {
+								if cur := rt.OpenPosition(); cur != nil && cur.ID == cand.ID {
+									rt.setOpenPos(nil)
+									rt.SetState(ctx, model.StatePaused, "close_verified")
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if rt.RetryReconcile(ctx, pos) {
+				rt.setOpenPos(nil)
+				rt.SetState(ctx, model.StatePaused, "close_verified")
 			}
 		}
 	}

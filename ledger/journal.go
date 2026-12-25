@@ -1,6 +1,11 @@
 package ledger
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var errJournalUnavailable = errors.New("order journal store unavailable")
 
 // Journal adapts Store to execution.OrderJournal without importing execution.
 type Journal struct {
@@ -9,21 +14,21 @@ type Journal struct {
 
 func (j Journal) RecordIntent(symbol, side, orderType, clientID string, price, qty float64, reduceOnly bool) error {
 	if j.Store == nil {
-		return nil
+		return errJournalUnavailable
 	}
 	return j.Store.InsertOrder(context.Background(), symbol, side, orderType, clientID, 0, price, qty, "PENDING", reduceOnly)
 }
 
 func (j Journal) RecordOutcome(clientID, status, intentState string, exchangeID int64, avgPx, filledQty, fees float64) error {
 	if j.Store == nil {
-		return nil
+		return errJournalUnavailable
 	}
 	return j.Store.UpdateOrderOutcome(context.Background(), clientID, status, intentState, exchangeID, avgPx, filledQty, fees)
 }
 
 func (j Journal) LookupUnresolved(symbol string) (string, error) {
 	if j.Store == nil {
-		return "", nil
+		return "", errJournalUnavailable
 	}
 	return j.Store.LookupUnresolvedOrder(context.Background(), symbol)
 }

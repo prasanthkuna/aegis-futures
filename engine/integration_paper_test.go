@@ -17,7 +17,7 @@ func TestPaperTradePersistsExitAndDoesNotResurrect(t *testing.T) {
 	db := openPG(t)
 	defer db.Close()
 	applyMigrations(t, db)
-	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening')`)
+	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening','reconciling')`)
 
 	mc := publicTestnet(t)
 	rt := newPaperRuntime(t, db, mc)
@@ -101,7 +101,7 @@ func TestPaperStartupIgnoresPersistedLivePosition(t *testing.T) {
 	db := openPG(t)
 	defer db.Close()
 	applyMigrations(t, db)
-	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening')`)
+	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening','reconciling')`)
 
 	var liveID int64
 	if err := db.QueryRow(`

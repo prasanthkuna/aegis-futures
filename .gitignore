@@ -58,3 +58,4 @@ desktop.ini
 *.log
 coverage/
 coverage.out
+dashboard/tsconfig.tsbuildinfo
