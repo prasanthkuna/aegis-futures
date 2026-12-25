@@ -192,6 +192,41 @@ func (t timeoutPOSTOrderTransport) RoundTrip(req *http.Request) (*http.Response,
 	return base.RoundTrip(req)
 }
 
+const (
+	demoEntrySlippageBps = 50.0
+	demoEntryAttempts    = 6
+)
+
+func placeDemoEntry(t *testing.T, ctx context.Context, svc *Service, c *binanceex.Client, req EntryRequest) *EntryResult {
+	t.Helper()
+	if req.SlippageBps <= 0 {
+		req.SlippageBps = demoEntrySlippageBps
+	}
+	var lastErr error
+	for attempt := 0; attempt < demoEntryAttempts; attempt++ {
+		if bt, err := c.BookTicker(ctx, req.Symbol); err == nil {
+			req.LimitPrice = (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
+		}
+		res, err := svc.PlaceEntry(ctx, req)
+		if err == nil && res != nil && res.FilledQty > 0 {
+			return res
+		}
+		lastErr = err
+		if err != nil && IsUnknown(err) {
+			t.Fatalf("demo entry UNKNOWN: %v", err)
+		}
+		if err != nil && !strings.Contains(strings.ToUpper(err.Error()), "EXPIRED") && !strings.Contains(err.Error(), "entry not filled") {
+			t.Fatalf("demo entry: %v", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("entry did not fill")
+	}
+	t.Fatalf("demo entry: %v", lastErr)
+	return nil
+}
+
 func wrapTimeoutPOSTOrder(c *binanceex.Client) func() {
 	orig := c.HTTPClient()
 	var base http.RoundTripper

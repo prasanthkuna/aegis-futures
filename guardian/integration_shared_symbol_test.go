@@ -53,11 +53,7 @@ func TestScopedKillLeavesUnrelatedSharedSymbolQuantity(t *testing.T) {
 		t.Fatalf("unrelated manual entry: %v", err)
 	}
 
-	res, err := svc.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: aegisQty, LimitPrice: last})
-	if err != nil {
-		flattenManual(ctx, c, "BTCUSDT")
-		t.Fatalf("aegis entry: %v", err)
-	}
+	res := placeDemoEntry(t, ctx, svc, c, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: aegisQty, LimitPrice: last})
 	if res.FilledQty <= 0 {
 		flattenManual(ctx, c, "BTCUSDT")
 		t.Fatal("aegis entry did not fill")
