@@ -50,4 +50,5 @@ type OrderJournal interface {
 	LookupUnresolved(symbol string) (clientID string, err error)
 	LookupUnresolvedClose(symbol string) (clientID string, err error)
 	LookupIntent(clientID string) (createdAtUnixMs int64, qty float64, reduceOnly bool, err error)
+	LookupIntentUpdatedAt(clientID string) (updatedAtUnixMs int64, err error)
 }

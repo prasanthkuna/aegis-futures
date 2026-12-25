@@ -416,8 +416,11 @@ func (s *Store) UpdateOrderOutcome(ctx context.Context, clientID, status, intent
 		return sql.ErrConnDone
 	}
 	var updated string
+	// updated_at on an UNKNOWN row marks when it became UNKNOWN; repeated
+	// UNKNOWN writes from retries must not slide the -2013 grace window.
 	err := s.db.QueryRow(ctx, `
-		UPDATE orders SET status=$2, intent_state=$3, exchange_order_id=$4, avg_price=$5, executed_qty=$6, fees=$7, updated_at=NOW()
+		UPDATE orders SET status=$2, intent_state=$3, exchange_order_id=$4, avg_price=$5, executed_qty=$6, fees=$7,
+			updated_at = CASE WHEN intent_state = 'UNKNOWN' AND $3 = 'UNKNOWN' THEN updated_at ELSE NOW() END
 		WHERE client_order_id=$1
 		RETURNING client_order_id
 	`, clientID, status, intentState, exchangeID, avgPx, filledQty, fees).Scan(&updated)
@@ -472,6 +475,23 @@ func (s *Store) LookupIntent(ctx context.Context, clientID string) (createdAtUni
 		return 0, 0, false, err
 	}
 	return created.UnixMilli(), qty, reduceOnly, nil
+}
+
+// LookupIntentUpdatedAt returns the journal row's updated_at, which for an
+// UNKNOWN intent is the moment it transitioned to UNKNOWN.
+func (s *Store) LookupIntentUpdatedAt(ctx context.Context, clientID string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, sql.ErrConnDone
+	}
+	var updated time.Time
+	err := s.db.QueryRow(ctx, `
+		SELECT updated_at FROM orders WHERE client_order_id=$1
+		ORDER BY id DESC LIMIT 1
+	`, clientID).Scan(&updated)
+	if err != nil {
+		return 0, err
+	}
+	return updated.UnixMilli(), nil
 }
 
 type UnresolvedOrder struct {

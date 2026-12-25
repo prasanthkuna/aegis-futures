@@ -93,18 +93,25 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	}
 
 	var first, state string
+	var createdAt, unknownAt time.Time
 	if err := db.QueryRow(`
-		SELECT client_order_id, intent_state FROM orders
+		SELECT client_order_id, intent_state, created_at, updated_at FROM orders
 		WHERE symbol='BTCUSDT' AND client_order_id LIKE 'fl_%' AND created_at >= $1
 		ORDER BY id DESC LIMIT 1
-	`, started.Add(-time.Second)).Scan(&first, &state); err != nil {
+	`, started.Add(-time.Second)).Scan(&first, &state, &createdAt, &unknownAt); err != nil {
 		t.Fatalf("close timeout persisted no flatten client id: %v (flatten err=%v)", err, flatErr)
 	}
 	if state != StateUnknown {
 		t.Fatalf("close intent state=%s, want UNKNOWN while the first close is unresolved", state)
 	}
+	if !unknownAt.After(createdAt) {
+		t.Fatalf("UNKNOWN transition did not stamp updated_at after the HTTP timeout: created=%s updated=%s", createdAt, unknownAt)
+	}
 
 	retryErr := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+	if since := time.Since(unknownAt); since >= config.UnknownNotFoundGrace {
+		t.Fatalf("retry ran %s after UNKNOWN, outside the %s grace window; test did not exercise the invariant", since, config.UnknownNotFoundGrace)
+	}
 	var n int
 	if err := db.QueryRow(`
 		SELECT COUNT(DISTINCT client_order_id) FROM orders
@@ -113,7 +120,8 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 		t.Fatal(err)
 	}
 	var after string
-	_ = db.QueryRow(`SELECT intent_state FROM orders WHERE client_order_id=$1`, first).Scan(&after)
+	var unknownAfterRetry time.Time
+	_ = db.QueryRow(`SELECT intent_state, updated_at FROM orders WHERE client_order_id=$1`, first).Scan(&after, &unknownAfterRetry)
 	if n != 1 {
 		t.Fatalf("retry while close UNKNOWN minted extra flatten ids count=%d first=%s state=%s retryErr=%v", n, first, after, retryErr)
 	}
@@ -123,8 +131,11 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	if retryErr == nil || !IsUnknown(retryErr) {
 		t.Fatalf("retry while close UNKNOWN err=%v, want UNKNOWN", retryErr)
 	}
+	if !unknownAfterRetry.Equal(unknownAt) {
+		t.Fatalf("UNKNOWN retry moved the grace anchor: updated_at %s -> %s", unknownAt, unknownAfterRetry)
+	}
 
-	time.Sleep(config.UnknownNotFoundGrace + 300*time.Millisecond)
+	time.Sleep(time.Until(unknownAt.Add(config.UnknownNotFoundGrace + 500*time.Millisecond)))
 	if err := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty); err != nil {
 		t.Fatalf("flatten after -2013 grace: %v", err)
 	}
@@ -186,7 +197,7 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(config.UnknownNotFoundGrace + 15*time.Second)
 	var flattenErr error
 	for time.Now().Before(deadline) {
 		flattenErr = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
