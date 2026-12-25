@@ -77,6 +77,8 @@ export function MetricsRail({ summary, truth, isPaper }: Props) {
         )}
         <Metric label="Drawdown" value={fmtUsd(s?.currentDrawdown ?? 0)} className="neg" />
         <Metric label="Fees" value={fmtUsd(s?.feesPaid ?? 0)} />
+        {!isPaper && <Metric label="Funding" value={fmtUsd(s?.fundingPaid ?? 0)} />}
+        {!isPaper && <Metric label="Transfers" value={fmtUsd(s?.depositsTransfers ?? 0)} />}
         <Metric
           label="Expectancy"
           value={fmtUsd(truth?.expectancyAfterFees ?? 0, 3)}

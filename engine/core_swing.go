@@ -227,7 +227,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 	} else {
 		stop = entry + stopDist
 	}
-	qty, err := rt.sizedQty(ctx, entry, stop, riskUSD)
+	qty, err := rt.sizedQty(ctx, sig.Symbol, entry, stop, riskUSD)
 	if err != nil {
 		rt.SetState(ctx, model.StateScanning, "invalid_qty")
 		return err
@@ -345,7 +345,10 @@ func (rt *Runtime) closePaperCoreSwing(ctx context.Context, pos *guardian.Intern
 	if rt.paper == nil {
 		return
 	}
-	t := rt.paper.Close(pos, mark, act.Reason)
+	t, err := rt.closePaperPosition(ctx, pos, mark, act.Reason)
+	if err != nil {
+		return
+	}
 	rt.persistPaperClose(ctx, pos, t)
 	rt.setOpenPos(nil)
 	rt.persistControl(ctx)

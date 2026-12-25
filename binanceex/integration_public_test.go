@@ -62,6 +62,69 @@ func TestPublicTestnetExchangeInfoBTCUSDT(t *testing.T) {
 		c.Network().RESTBase, f.StepSize, f.TickSize, f.MinNotional, f.MinQty)
 }
 
+func TestPublicLiveMinNotionalRejectsWithoutRoundingUp(t *testing.T) {
+	c := testnetClient(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := c.LoadExchangeFilters(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.SymbolFilters("BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bt, err := c.BookTicker(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := ParseFloat(bt.AskPrice)
+	if px <= 0 {
+		px = ParseFloat(bt.BidPrice)
+	}
+	minN := ParseFloat(f.MinNotional)
+	step := ParseFloat(f.StepSize)
+	if minN <= 0 || step <= 0 || px <= 0 {
+		t.Fatalf("live filters incomplete minNotional=%s step=%s px=%v", f.MinNotional, f.StepSize, px)
+	}
+	below := (minN / px) * 0.5
+	if below < step {
+		below = step
+	}
+	if below*px >= minN {
+		t.Fatalf("setup qty %v notional %v is not below live minNotional %v", below, below*px, minN)
+	}
+	_, _, qtyOut, _, err := NormalizeOrderQtyPrice(f, below, px, false)
+	if err == nil {
+		t.Fatalf("below minNotional qty accepted as %v", qtyOut)
+	}
+	if qtyOut > below {
+		t.Fatalf("rejected qty rounded up from %v to %v", below, qtyOut)
+	}
+}
+
+func TestPublicLiveFundingRatesUseExchangeTimestamps(t *testing.T) {
+	c := testnetClient(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	end := time.Now().UTC()
+	start := end.Add(-7 * 24 * time.Hour)
+	rows, err := c.FundingRates(ctx, "BTCUSDT", start.UnixMilli(), end.UnixMilli())
+	if err != nil {
+		t.Fatalf("fundingRate: %v", err)
+	}
+	if len(rows) < 2 {
+		t.Fatalf("expected live funding events, got %d", len(rows))
+	}
+	for i, row := range rows {
+		if row.FundingTime <= 0 {
+			t.Fatalf("funding event %d missing exchange fundingTime: %+v", i, row)
+		}
+		if i > 0 && row.FundingTime < rows[i-1].FundingTime {
+			t.Fatalf("funding events not ordered by exchange fundingTime")
+		}
+	}
+}
+
 func TestPublicTestnetWebSocketConnectivity(t *testing.T) {
 	c := testnetClient(t, false)
 	net := c.Network()

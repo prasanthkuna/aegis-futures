@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"encore.app/binanceex"
+	"encore.app/config"
 	"encore.app/execution"
 	"encore.app/guardian"
 	"encore.app/ledger"
@@ -21,12 +22,53 @@ func TestUnreadableBalanceBlocksLiveSizing(t *testing.T) {
 	defer db.Close()
 	applyMigrations(t, db)
 	rt := newLiveRuntime(t, db, publicTestnet(t), publicTestnet(t))
-	qty, err := rt.sizedQty(context.Background(), 90000, 89000, 5)
+	qty, err := rt.sizedQty(context.Background(), "BTCUSDT", 90000, 89000, 5)
 	if err == nil {
 		t.Fatalf("unreadable live balance sized qty=%v from fallback capital", qty)
 	}
 	if qty != 0 {
 		t.Fatalf("unreadable live balance returned qty=%v, want 0", qty)
+	}
+}
+
+func TestRiskSizedQtyBelowLiveMinNotionalIsRejected(t *testing.T) {
+	db := openPG(t)
+	defer db.Close()
+	applyMigrations(t, db)
+	mc := publicTestnet(t)
+	rt := newPaperRuntime(t, db, mc)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	bt, err := mc.BookTicker(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
+	if px <= 0 {
+		t.Fatal("no BTCUSDT mark")
+	}
+	f, err := mc.SymbolFilters("BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minNotional := binanceex.ParseFloat(f.MinNotional)
+	if minNotional <= 0 {
+		t.Fatalf("live minNotional missing: %+v", f)
+	}
+	stop := px * 0.99
+	raw := execution.RiskQuantity(config.ActiveCapitalUSD, 0.01, px, stop, 5)
+	if raw*px >= minNotional {
+		t.Fatalf("test setup produced notional %.8f above live minNotional %.8f", raw*px, minNotional)
+	}
+	qty, err := rt.sizedQty(ctx, "BTCUSDT", px, stop, 0.01)
+	if err == nil {
+		t.Fatalf("below-minNotional risk size accepted qty=%v raw=%v minNotional=%v", qty, raw, minNotional)
+	}
+	if qty != 0 {
+		t.Fatalf("rejected size returned qty=%v, want 0", qty)
+	}
+	if qty > raw {
+		t.Fatalf("rejected size rounded up from %v to %v", raw, qty)
 	}
 }
 

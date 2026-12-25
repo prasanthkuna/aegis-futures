@@ -485,7 +485,7 @@ func (rt *Runtime) placeProtective(ctx context.Context, pos *guardian.InternalPo
 	return nil
 }
 
-func (rt *Runtime) sizedQty(ctx context.Context, entry, stop float64, riskUSD float64) (float64, error) {
+func (rt *Runtime) sizedQty(ctx context.Context, symbol string, entry, stop float64, riskUSD float64) (float64, error) {
 	cfg := config.Live.Get()
 	capital := cfg.ActiveCapitalUSD
 	if !config.IsPaperMode() && rt.Execution != nil {
@@ -502,7 +502,67 @@ func (rt *Runtime) sizedQty(ctx context.Context, entry, stop float64, riskUSD fl
 	if qty <= 0 {
 		return 0, fmt.Errorf("invalid_qty")
 	}
-	return qty, nil
+	f, err := rt.liveFilters(ctx, symbol)
+	if err != nil {
+		return 0, err
+	}
+	_, _, rounded, _, nerr := binanceex.NormalizeOrderQtyPrice(f, qty, entry, false)
+	if nerr != nil {
+		return 0, nerr
+	}
+	if rounded <= 0 {
+		return 0, fmt.Errorf("invalid_qty")
+	}
+	if rounded > qty+1e-12 {
+		return 0, fmt.Errorf("%s sized qty rounded up from %.8f to %.8f", symbol, qty, rounded)
+	}
+	return rounded, nil
+}
+
+func (rt *Runtime) liveFilters(ctx context.Context, symbol string) (binanceex.SymbolFilters, error) {
+	var client *binanceex.Client
+	if rt.Execution != nil && rt.Execution.Client != nil {
+		client = rt.Execution.Client
+	} else if rt.Binance != nil {
+		client = rt.Binance
+	}
+	if client == nil {
+		return binanceex.SymbolFilters{}, fmt.Errorf("exchange filters unavailable")
+	}
+	if client.Filters == nil {
+		if err := client.LoadExchangeFilters(ctx); err != nil {
+			return binanceex.SymbolFilters{}, err
+		}
+	}
+	f, err := client.SymbolFilters(symbol)
+	if err != nil {
+		if loadErr := client.LoadExchangeFilters(ctx); loadErr != nil {
+			return binanceex.SymbolFilters{}, loadErr
+		}
+		return client.SymbolFilters(symbol)
+	}
+	return f, nil
+}
+
+func (rt *Runtime) liveTakerFeeRate(ctx context.Context, symbol string) (float64, error) {
+	var client *binanceex.Client
+	if rt.Execution != nil && rt.Execution.Client != nil && rt.Execution.Client.HasCredentials() {
+		client = rt.Execution.Client
+	} else if rt.Binance != nil && rt.Binance.HasCredentials() {
+		client = rt.Binance
+	}
+	if client == nil {
+		return 0, fmt.Errorf("live commission rate unavailable")
+	}
+	cr, err := client.CommissionRate(ctx, symbol)
+	if err != nil {
+		return 0, err
+	}
+	rate := binanceex.ParseFloat(cr.TakerCommissionRate)
+	if rate <= 0 {
+		return 0, fmt.Errorf("live taker commission rate is 0 for %s", symbol)
+	}
+	return rate, nil
 }
 
 // ReconcileStartup loads persisted control/position state and compares it with Binance.
@@ -582,6 +642,12 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 		return nil
 	}
 
+	if rt.Binance.HasCredentials() {
+		if _, err := rt.Binance.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
+			return fmt.Errorf("startup account-bucket read failed: %w", err)
+		}
+	}
+
 	res := rt.Guardian.Verify(ctx, rt.OpenPosition())
 	if !res.OK {
 		rt.Risk.SetStateMismatch(true)
@@ -617,7 +683,10 @@ func (rt *Runtime) Kill(ctx context.Context, reason string) error {
 				}
 			}
 			if rt.paper != nil {
-				t := rt.paper.Close(pos, mark, "killed")
+				t, err := rt.closePaperPosition(ctx, pos, mark, "killed")
+				if err != nil {
+					return err
+				}
 				rt.persistPaperClose(ctx, pos, t)
 			} else if rt.Ledger != nil && pos.ID > 0 {
 				_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "killed", mark, 0, 0, 0, "killed")

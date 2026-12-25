@@ -45,6 +45,28 @@ func TestSignedTestnetAccountAndIsolatedLeverage(t *testing.T) {
 	if ParseFloat(acct.TotalWalletBalance) < 0 {
 		t.Fatalf("unexpected wallet %s", acct.TotalWalletBalance)
 	}
+	if acct.AvailableBalance == "" || acct.TotalUnrealizedProfit == "" {
+		t.Fatalf("account buckets missing available/unrealized: %+v", acct)
+	}
+
+	cr, err := c.CommissionRate(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatalf("commissionRate: %v", err)
+	}
+	if ParseFloat(cr.TakerCommissionRate) <= 0 || ParseFloat(cr.MakerCommissionRate) < 0 {
+		t.Fatalf("live commission rates maker=%s taker=%s", cr.MakerCommissionRate, cr.TakerCommissionRate)
+	}
+
+	buckets, err := c.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatalf("account buckets: %v", err)
+	}
+	if buckets.WalletBalance != ParseFloat(acct.TotalWalletBalance) {
+		t.Fatalf("wallet bucket %v != account wallet %s", buckets.WalletBalance, acct.TotalWalletBalance)
+	}
+	if buckets.AvailableMargin != ParseFloat(acct.AvailableBalance) {
+		t.Fatalf("available margin bucket %v != account available %s", buckets.AvailableMargin, acct.AvailableBalance)
+	}
 
 	if err := c.LoadExchangeFilters(ctx); err != nil {
 		t.Fatal(err)

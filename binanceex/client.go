@@ -76,8 +76,36 @@ type ExchangeInfo struct {
 }
 
 type AccountBalance struct {
-	TotalWalletBalance string `json:"totalWalletBalance"`
-	AvailableBalance   string `json:"availableBalance"`
+	TotalWalletBalance    string `json:"totalWalletBalance"`
+	AvailableBalance      string `json:"availableBalance"`
+	TotalUnrealizedProfit string `json:"totalUnrealizedProfit"`
+	TotalMarginBalance    string `json:"totalMarginBalance"`
+	MaxWithdrawAmount     string `json:"maxWithdrawAmount"`
+}
+
+type CommissionRate struct {
+	Symbol              string `json:"symbol"`
+	MakerCommissionRate string `json:"makerCommissionRate"`
+	TakerCommissionRate string `json:"takerCommissionRate"`
+}
+
+type FundingRate struct {
+	Symbol      string `json:"symbol"`
+	FundingRate string `json:"fundingRate"`
+	FundingTime int64  `json:"fundingTime"`
+	MarkPrice   string `json:"markPrice"`
+}
+
+// AccountBuckets keeps exchange reconciliation fields distinct.
+type AccountBuckets struct {
+	WalletBalance   float64
+	AvailableMargin float64
+	UnrealizedPnL   float64
+	MarginBalance   float64
+	RealizedPnL     float64
+	Commission      float64
+	Funding         float64
+	Transfers       float64
 }
 
 type PositionRisk struct {
@@ -213,17 +241,51 @@ func (c *Client) Account(ctx context.Context) (*AccountBalance, error) {
 	if err != nil {
 		return nil, err
 	}
-	var raw struct {
-		TotalWalletBalance string `json:"totalWalletBalance"`
-		AvailableBalance   string `json:"availableBalance"`
-	}
+	var raw AccountBalance
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, err
 	}
-	return &AccountBalance{
-		TotalWalletBalance: raw.TotalWalletBalance,
-		AvailableBalance:   raw.AvailableBalance,
-	}, nil
+	return &raw, nil
+}
+
+func (c *Client) CommissionRate(ctx context.Context, symbol string) (*CommissionRate, error) {
+	if c == nil || !c.HasCredentials() {
+		return nil, fmt.Errorf("binance credentials unavailable for commissionRate")
+	}
+	p := url.Values{}
+	p.Set("symbol", symbol)
+	body, err := c.Get(ctx, "/fapi/v1/commissionRate", true, p)
+	if err != nil {
+		return nil, err
+	}
+	var out CommissionRate
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	if ParseFloat(out.TakerCommissionRate) <= 0 {
+		return nil, fmt.Errorf("commissionRate missing taker rate for %s", symbol)
+	}
+	return &out, nil
+}
+
+func (c *Client) FundingRates(ctx context.Context, symbol string, startTimeMs, endTimeMs int64) ([]FundingRate, error) {
+	p := url.Values{}
+	if symbol != "" {
+		p.Set("symbol", symbol)
+	}
+	if startTimeMs > 0 {
+		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
+	}
+	if endTimeMs > 0 {
+		p.Set("endTime", strconv.FormatInt(endTimeMs, 10))
+	}
+	p.Set("limit", "1000")
+	body, err := c.Get(ctx, "/fapi/v1/fundingRate", false, p)
+	if err != nil {
+		return nil, err
+	}
+	var out []FundingRate
+	return out, json.Unmarshal(body, &out)
 }
 
 func (c *Client) PositionRisk(ctx context.Context, symbol string) ([]PositionRisk, error) {
@@ -353,6 +415,10 @@ type IncomeRecord struct {
 }
 
 func (c *Client) Income(ctx context.Context, symbol, incomeType string, startTimeMs int64) ([]IncomeRecord, error) {
+	return c.IncomeWindow(ctx, symbol, incomeType, startTimeMs, 0)
+}
+
+func (c *Client) IncomeWindow(ctx context.Context, symbol, incomeType string, startTimeMs, endTimeMs int64) ([]IncomeRecord, error) {
 	p := url.Values{}
 	if symbol != "" {
 		p.Set("symbol", symbol)
@@ -363,6 +429,9 @@ func (c *Client) Income(ctx context.Context, symbol, incomeType string, startTim
 	if startTimeMs > 0 {
 		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
 	}
+	if endTimeMs > 0 {
+		p.Set("endTime", strconv.FormatInt(endTimeMs, 10))
+	}
 	p.Set("limit", "1000")
 	body, err := c.Get(ctx, "/fapi/v1/income", true, p)
 	if err != nil {
@@ -370,6 +439,38 @@ func (c *Client) Income(ctx context.Context, symbol, incomeType string, startTim
 	}
 	var out []IncomeRecord
 	return out, json.Unmarshal(body, &out)
+}
+
+// LoadAccountBuckets reads wallet, margin, unrealized PnL, and income buckets
+// as distinct exchange fields. It never collapses them into ending balance.
+func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (AccountBuckets, error) {
+	var out AccountBuckets
+	acct, err := c.Account(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.WalletBalance = ParseFloat(acct.TotalWalletBalance)
+	out.AvailableMargin = ParseFloat(acct.AvailableBalance)
+	out.UnrealizedPnL = ParseFloat(acct.TotalUnrealizedProfit)
+	out.MarginBalance = ParseFloat(acct.TotalMarginBalance)
+	rows, err := c.IncomeWindow(ctx, "", "", startTimeMs, 0)
+	if err != nil {
+		return out, err
+	}
+	for _, rec := range rows {
+		v := ParseFloat(rec.Income)
+		switch rec.IncomeType {
+		case "REALIZED_PNL":
+			out.RealizedPnL += v
+		case "COMMISSION":
+			out.Commission += v
+		case "FUNDING_FEE":
+			out.Funding += v
+		case "TRANSFER":
+			out.Transfers += v
+		}
+	}
+	return out, nil
 }
 
 func ParseFloat(s string) float64 {

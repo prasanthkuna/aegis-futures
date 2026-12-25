@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"encore.app/binanceex"
 	"encore.app/config"
 	"encore.app/model"
 	"encore.app/strategy"
@@ -46,13 +45,19 @@ type StatusResponse struct {
 }
 
 type AccountHealthResponse struct {
-	OK                 bool    `json:"ok"`
-	TotalWalletBalance float64 `json:"totalWalletBalance"`
-	AvailableBalance   float64 `json:"availableBalance"`
-	Testnet            bool    `json:"testnet"`
-	TradingEnabled     bool    `json:"tradingEnabled"`
-	HasAPIKeys         bool    `json:"hasApiKeys"`
-	Error              string  `json:"error,omitempty"`
+	OK                    bool    `json:"ok"`
+	TotalWalletBalance    float64 `json:"totalWalletBalance"`
+	AvailableBalance      float64 `json:"availableBalance"`
+	TotalUnrealizedProfit float64 `json:"totalUnrealizedProfit"`
+	TotalMarginBalance    float64 `json:"totalMarginBalance"`
+	RealizedPnL           float64 `json:"realizedPnl"`
+	Commission            float64 `json:"commission"`
+	Funding               float64 `json:"funding"`
+	Transfers             float64 `json:"transfers"`
+	Testnet               bool    `json:"testnet"`
+	TradingEnabled        bool    `json:"tradingEnabled"`
+	HasAPIKeys            bool    `json:"hasApiKeys"`
+	Error                 string  `json:"error,omitempty"`
 }
 
 //encore:api public method=GET path=/account/health
@@ -82,14 +87,20 @@ func (s *Service) AccountHealth(ctx context.Context, h *AdminAuth) (*AccountHeal
 		out.Error = "binance execution client not initialized"
 		return out, nil
 	}
-	acct, err := s.rt.Execution.Client.Account(ctx)
+	buckets, err := s.rt.Execution.Client.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli())
 	if err != nil {
 		out.Error = err.Error()
 		return out, nil
 	}
 	out.OK = true
-	out.TotalWalletBalance = binanceex.ParseFloat(acct.TotalWalletBalance)
-	out.AvailableBalance = binanceex.ParseFloat(acct.AvailableBalance)
+	out.TotalWalletBalance = buckets.WalletBalance
+	out.AvailableBalance = buckets.AvailableMargin
+	out.TotalUnrealizedProfit = buckets.UnrealizedPnL
+	out.TotalMarginBalance = buckets.MarginBalance
+	out.RealizedPnL = buckets.RealizedPnL
+	out.Commission = buckets.Commission
+	out.Funding = buckets.Funding
+	out.Transfers = buckets.Transfers
 	return out, nil
 }
 
@@ -159,9 +170,16 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 		sum.FeesPaid = cumFees
 		sum.FundingPaid = funding
 		if s.rt.Execution != nil && s.rt.Execution.Client != nil {
-			if acct, err := s.rt.Execution.Client.Account(ctx); err == nil {
-				sum.AccountBalance = binanceex.ParseFloat(acct.TotalWalletBalance)
-				sum.AvailableMargin = binanceex.ParseFloat(acct.AvailableBalance)
+			if buckets, err := s.rt.Execution.Client.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err == nil {
+				sum.AccountBalance = buckets.WalletBalance
+				sum.WalletBalance = buckets.WalletBalance
+				sum.AvailableMargin = buckets.AvailableMargin
+				sum.UnrealizedPnL = buckets.UnrealizedPnL
+				sum.OpenPnL = buckets.UnrealizedPnL
+				sum.RealizedPnL = buckets.RealizedPnL
+				sum.FeesPaid = -buckets.Commission
+				sum.FundingPaid = buckets.Funding
+				sum.DepositsTransfers = buckets.Transfers
 			}
 		}
 		sum.CurrentDrawdown = s.maxDrawdown(ctx)

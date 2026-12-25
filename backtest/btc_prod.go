@@ -69,6 +69,13 @@ func RunBTCProdLiberal(ctx context.Context, r *Runner, symbol string, days int) 
 	if err != nil {
 		return nil, BTCProdRow{}, 0, err
 	}
+	startT, endT := time.Now().UTC().Add(-time.Duration(days)*24*time.Hour), time.Now().UTC()
+	if len(ds.Timeline) > 0 {
+		startT, endT = ds.Timeline[0], ds.Timeline[len(ds.Timeline)-1]
+	}
+	if err := LoadLiveCosts(ctx, []string{symbol}, startT, endT); err != nil {
+		return nil, BTCProdRow{}, 0, err
+	}
 	bars := resampleBars(ds.All[symbol], config.BTCProdTimeframeBars)
 	if len(bars) < 100 {
 		return nil, BTCProdRow{}, 0, fmt.Errorf("insufficient 1h bars for %s", symbol)
@@ -177,9 +184,16 @@ func runBTCProdCombo(bars []Bar, oosIdx int, sz btcSizing) BTCProdRow {
 		} else {
 			pnl = (pos.entry - px) * qty
 		}
-		fee := (pos.entry*qty + px*qty) * takerFeeBps / 10000
+		fee, ferr := tradeFeeUSD(pos.entry, px, qty)
+		if ferr != nil {
+			return
+		}
+		fund, ferr := fundingCostUSD("BTCUSDT", pos.side, qty, pos.entryTime, at)
+		if ferr != nil {
+			return
+		}
 		slip := px * qty * slippageBps / 10000
-		net := pnl - fee - slip
+		net := pnl - fee - slip - fund
 		rMult := 0.0
 		if pos.riskUSD > 0 {
 			rMult = pnl / pos.riskUSD
@@ -188,7 +202,7 @@ func runBTCProdCombo(bars []Bar, oosIdx int, sz btcSizing) BTCProdRow {
 			Symbol: "BTCUSDT", Side: pos.side, Playbook: playbook,
 			EntryTime: pos.entryTime, ExitTime: at,
 			EntryPx: pos.entry, ExitPx: px, RMultiple: rMult,
-			PnLUSD: net, FeesUSD: fee + slip, Reason: reason, IsOOS: isOOS,
+			PnLUSD: net, FeesUSD: fee + slip + fund, Reason: reason, IsOOS: isOOS,
 		})
 		equity += net
 		if equity > peak {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,8 +102,21 @@ func newPaperRuntime(t *testing.T, db *sql.DB, marketClient *binanceex.Client) *
 	ex := execution.New(nil)
 	g := guardian.New(nil, ex)
 	store := ledger.NewSQL(ledger.SQLFromStdlib(db))
-	rt := NewRuntime(hub, uni, r, ex, g, store, alerts.NewTelegram("", ""), nil, marketClient)
+	feeClient := marketClient
+	if key, secret := signedTestnetKeys(); key != "" && secret != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		feeClient = binanceex.NewClientWithNetwork(key, secret, binanceex.ResolveNetwork(ctx, true))
+		if err := feeClient.LoadExchangeFilters(ctx); err != nil {
+			t.Fatalf("exchangeInfo: %v", err)
+		}
+	}
+	rt := NewRuntime(hub, uni, r, ex, g, store, alerts.NewTelegram("", ""), nil, feeClient)
 	return rt
+}
+
+func signedTestnetKeys() (string, string) {
+	return strings.TrimSpace(os.Getenv("BINANCE_TESTNET_API_KEY")), strings.TrimSpace(os.Getenv("BINANCE_TESTNET_API_SECRET"))
 }
 
 func newLiveRuntime(t *testing.T, db *sql.DB, execClient, marketClient *binanceex.Client) *Runtime {

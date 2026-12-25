@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"os"
+
 	"encore.app/binanceex"
 	"encore.app/config"
 	"encore.app/ledger"
@@ -14,6 +16,12 @@ import (
 )
 
 func TestPaperTradePersistsExitAndDoesNotResurrect(t *testing.T) {
+	if os.Getenv("AEGIS_TESTNET_INTEGRATION") != "1" {
+		t.Skip("set AEGIS_TESTNET_INTEGRATION=1")
+	}
+	if key, secret := signedTestnetKeys(); key == "" || secret == "" {
+		t.Skip("set BINANCE_TESTNET_API_KEY and BINANCE_TESTNET_API_SECRET")
+	}
 	db := openPG(t)
 	defer db.Close()
 	applyMigrations(t, db)
