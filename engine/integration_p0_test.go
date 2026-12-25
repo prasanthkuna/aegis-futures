@@ -180,12 +180,7 @@ func TestExactOrderIDReconcileAndIdempotentRestartCredit(t *testing.T) {
 	t.Cleanup(func() { ledger.ReleaseAdvisoryLock(demoConn, ledger.DemoAccountLockKey) })
 
 	live := newLiveRuntime(t, db, signed, signed)
-	t.Cleanup(func() {
-		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer ccancel()
-		_ = live.Execution.FlattenOwned(cctx)
-		_ = live.Execution.CancelOwnedOrders(cctx, "BTCUSDT")
-	})
+	prepareSignedDemoSymbol(t, signed, live.Execution, db, "BTCUSDT")
 	_ = live.Execution.FlattenOwned(ctx)
 	if err := live.Execution.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)

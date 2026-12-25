@@ -535,9 +535,15 @@ func (s *Service) reconcileExisting(ctx context.Context, req EntryRequest, clien
 				s.mu.Unlock()
 				return nil, fmt.Errorf("%s", UnknownNotFoundReason)
 			}
+			if q2, qerr := s.queryOrder(ctx, req.Symbol, clientID, 0); qerr == nil {
+				q = q2
+				err = nil
+			}
 		}
-		jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
-		return nil, journalUnknownError(clientID, req.Symbol, err, jerr)
+		if err != nil {
+			jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+			return nil, journalUnknownError(clientID, req.Symbol, err, jerr)
+		}
 	}
 	res, ferr := s.waitAndFinalize(ctx, req.Symbol, clientID, q)
 	if ferr != nil && IsUnknown(ferr) {
@@ -699,16 +705,39 @@ func (s *Service) resolveUnknownIfAbsent(ctx context.Context, symbol, clientID s
 	}
 
 	since := s.intentCreatedAt(clientID)
-	startMs := since.UnixMilli()
-	if startMs <= 0 {
+	startMs := since.Add(-2 * time.Second).UnixMilli()
+	if since.IsZero() || startMs <= 0 {
 		startMs = time.Now().Add(-2 * config.UnknownNotFoundGrace).UnixMilli()
+	}
+	hist, herr := s.Client.AllOrdersSince(ctx, symbol, startMs)
+	if herr != nil {
+		return false, herr
+	}
+	for _, o := range hist {
+		if o.ClientOrderID == clientID {
+			// The client ID exists on the exchange book or history, so -2013 is
+			// not proof of absence. A fill is especially conclusive.
+			return false, nil
+		}
 	}
 	trades, terr := s.Client.UserTradesSince(ctx, symbol, 0, startMs)
 	if terr != nil {
 		return false, terr
 	}
-	if len(trades) > 0 {
-		return false, nil
+	for _, tr := range trades {
+		if tr.OrderID <= 0 {
+			continue
+		}
+		ord, oerr := s.Client.GetOrder(ctx, symbol, "", tr.OrderID)
+		if oerr != nil {
+			if binanceex.IsOrderDoesNotExist(oerr) {
+				continue
+			}
+			return false, oerr
+		}
+		if ord != nil && ord.ClientOrderID == clientID {
+			return false, nil
+		}
 	}
 
 	liveQty, _, perr := s.exchangePosition(ctx, symbol)
@@ -738,6 +767,12 @@ func (s *Service) queryOrder(ctx context.Context, symbol, clientID string, order
 			return ord, nil
 		}
 		last = err
+		if binanceex.IsOrderDoesNotExist(err) && i == 4 {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
 		time.Sleep(config.FillPollInterval)
 	}
 	return nil, last
@@ -1121,6 +1156,10 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 	}
 	startRemain := remain
 	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
+		}
 		if unresolved, uerr := s.unresolvedCloseID(symbol); uerr != nil {
 			return uerr
 		} else if unresolved != "" {
@@ -1153,6 +1192,11 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 			}
 			s.clearPendingClose(symbol)
 			liveQty, _, perr := s.exchangePosition(ctx, symbol)
+			if filled > 0 && remain <= 1e-12 {
+				liveQty, perr = s.waitExchangeFlat(ctx, symbol)
+			} else if filled > 0 {
+				liveQty, perr = s.confirmClosePosition(ctx, symbol, liveQty+filled, filled)
+			}
 			if perr != nil {
 				return perr
 			}
@@ -1252,12 +1296,12 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		s.clearPendingClose(symbol)
 		s.reduceOwned(symbol, filled)
 		remain -= filled
-		liveAfter, _, aerr := s.exchangePosition(ctx, symbol)
+		liveAfter, aerr := s.confirmClosePosition(ctx, symbol, liveQty, filled)
 		if aerr != nil {
 			return aerr
 		}
 		ownedLeft, still := s.ownedQty(symbol)
-		if math.Abs(liveAfter) < 1e-12 || !still || ownedLeft <= 1e-12 {
+		if math.Abs(liveAfter) < 1e-12 || !still || ownedLeft <= 1e-12 || remain <= 1e-12 {
 			s.clearOwned(symbol)
 			_ = s.CancelProtectiveOrders(ctx, symbol)
 			return nil
@@ -1268,6 +1312,15 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		time.Sleep(300 * time.Millisecond)
 	}
 	liveQty, liveSide, err := s.exchangePosition(ctx, symbol)
+	if err == nil && math.Abs(liveQty) >= 1e-12 {
+		liveQty, err = s.waitExchangeFlat(ctx, symbol)
+		if err == nil && math.Abs(liveQty) < 1e-12 {
+			s.clearOwned(symbol)
+			_ = s.CancelProtectiveOrders(ctx, symbol)
+			return nil
+		}
+		liveQty, liveSide, err = s.exchangePosition(ctx, symbol)
+	}
 	if err == nil && math.Abs(liveQty) < 1e-12 {
 		s.clearOwned(symbol)
 		_ = s.CancelProtectiveOrders(ctx, symbol)
@@ -1307,6 +1360,59 @@ func (s *Service) exchangePosition(ctx context.Context, symbol string) (float64,
 		return amt, model.SideLong, nil
 	}
 	return 0, model.SideLong, nil
+}
+
+// WaitExchangePosition polls Demo/live positionRisk until the predicate holds
+// or the bounded retry window expires. Binance positionRisk can lag briefly
+// after a market fill.
+func (s *Service) WaitExchangePosition(ctx context.Context, symbol string, done func(qty float64) bool) (float64, model.Side, error) {
+	var lastQty float64
+	var lastSide model.Side
+	var lastErr error
+	for i := 0; i < 5; i++ {
+		qty, side, err := s.exchangePosition(ctx, symbol)
+		if err == nil {
+			lastQty, lastSide, lastErr = qty, side, nil
+			if done == nil || done(qty) {
+				return qty, side, nil
+			}
+		} else {
+			lastErr = err
+		}
+		if i == 4 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			if lastErr != nil {
+				return lastQty, lastSide, lastErr
+			}
+			return lastQty, lastSide, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if lastErr != nil {
+		return lastQty, lastSide, lastErr
+	}
+	return lastQty, lastSide, nil
+}
+
+func (s *Service) waitExchangeFlat(ctx context.Context, symbol string) (float64, error) {
+	qty, _, err := s.WaitExchangePosition(ctx, symbol, func(q float64) bool {
+		return math.Abs(q) < 1e-8
+	})
+	return qty, err
+}
+
+func (s *Service) confirmClosePosition(ctx context.Context, symbol string, beforeQty, filled float64) (float64, error) {
+	wantMax := math.Abs(beforeQty) - filled
+	if wantMax < 0 {
+		wantMax = 0
+	}
+	qty, _, err := s.WaitExchangePosition(ctx, symbol, func(q float64) bool {
+		return math.Abs(q) <= wantMax+1e-8
+	})
+	return qty, err
 }
 
 // FlattenAll flattens only Aegis-owned positions and cancels only Aegis orders.

@@ -14,6 +14,10 @@ import (
 func TestPlaceEntryRejectsBelowLiveMinNotionalWithoutRoundingUp(t *testing.T) {
 	c := signedClient(t)
 	svc := New(c)
+	_, db := openJournal(t)
+	defer db.Close()
+	lockDemoAccount(t, db)
+	prepareSignedDemoSymbol(t, c, svc, db, "BTCUSDT")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
