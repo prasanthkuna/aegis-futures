@@ -108,6 +108,16 @@ func (rt *Runtime) SetState(ctx context.Context, next model.BotState, reason str
 func (rt *Runtime) Start(ctx context.Context) {
 	if err := rt.ReconcileStartup(ctx); err != nil {
 		log.Printf("startup reconcile: %v", err)
+		rt.Risk.SetStartupReady(false)
+		rt.Risk.Pause()
+		rt.SetState(ctx, model.StatePaused, "startup_reconcile_failed")
+		go rt.loop(ctx)
+		go rt.guardianLoop(ctx)
+		go rt.coinGlassLoop(ctx)
+		go rt.universeLoop(ctx)
+		go rt.unprotectedLoop(ctx)
+		go rt.reconcilingLoop(ctx)
+		return
 	}
 	snap := rt.Risk.Get()
 	switch {
@@ -409,7 +419,11 @@ func (rt *Runtime) managePosition(ctx context.Context, pos *guardian.InternalPos
 	if pos.Paper {
 		if act.ClosePct >= 1 || act.ClosePct == 0 && act.Reason != "" {
 			if rt.paper != nil {
-				t := rt.paper.Close(pos, st.LastPrice, act.Reason)
+				t, err := rt.closePaperPosition(ctx, pos, st.LastPrice, act.Reason)
+				if err != nil {
+					log.Printf("paper close fee rate: %v", err)
+					return
+				}
 				rt.persistPaperClose(ctx, pos, t)
 			} else {
 				rt.persistPaperClose(ctx, pos, PaperTrade{
@@ -463,7 +477,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 	} else {
 		stop = entry + stopDist
 	}
-	qty, err := rt.sizedQty(ctx, entry, stop, riskUSD)
+	qty, err := rt.sizedQty(ctx, symbol, entry, stop, riskUSD)
 	if err != nil {
 		_ = rt.Ledger.InsertMissedTrade(ctx, symbol, string(side), float64(sig.Strength)/100, "invalid_qty")
 		rt.SetState(ctx, model.StateScanning, "invalid_qty")
@@ -523,6 +537,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		EntryTime: time.Now().UnixMilli(),
 		Playbook:  sig.Playbook, StrengthAtEntry: sig.Strength, Session: sig.Session,
 		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
+		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
 	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {
@@ -578,6 +593,8 @@ func (rt *Runtime) reconcilingLoop(ctx context.Context) {
 								ID: p.ID, Symbol: p.Symbol, Side: side, Quantity: p.Quantity, RemainingQty: p.RemainingQty,
 								EntryPrice: p.EntryPrice, EntryTime: p.OpenedAt.UnixMilli(), Playbook: p.Playbook,
 								Paper: p.Paper, RiskUSD: p.RiskUSD, Fees: p.Fees, Status: "reconciling",
+								EntryOrderID: p.EntryOrderID, CloseOrderID: p.CloseOrderID,
+								EntryClientOrderID: p.EntryClientOrderID, CloseClientOrderID: p.CloseClientOrderID,
 							}
 							if rt.RetryReconcile(ctx, cand) {
 								if cur := rt.OpenPosition(); cur != nil && cur.ID == cand.ID {

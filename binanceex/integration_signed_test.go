@@ -4,12 +4,37 @@ package binanceex
 
 import (
 	"context"
+	"database/sql"
+	"os"
 	"testing"
 	"time"
+
+	"encore.app/ledger"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestSignedTestnetAccountAndIsolatedLeverage(t *testing.T) {
 	c := testnetClient(t, true)
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://aegis:aegis@127.0.0.1:5432/aegis?sslmode=disable"
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer lockCancel()
+	if err := db.PingContext(lockCtx); err != nil {
+		t.Fatalf("postgres: %v", err)
+	}
+	demoConn, err := ledger.HoldAdvisoryLock(lockCtx, db, ledger.DemoAccountLockKey)
+	if err != nil {
+		t.Fatalf("demo account lock: %v", err)
+	}
+	t.Cleanup(func() { ledger.ReleaseAdvisoryLock(demoConn, ledger.DemoAccountLockKey) })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -19,6 +44,28 @@ func TestSignedTestnetAccountAndIsolatedLeverage(t *testing.T) {
 	}
 	if ParseFloat(acct.TotalWalletBalance) < 0 {
 		t.Fatalf("unexpected wallet %s", acct.TotalWalletBalance)
+	}
+	if acct.AvailableBalance == "" || acct.TotalUnrealizedProfit == "" {
+		t.Fatalf("account buckets missing available/unrealized: %+v", acct)
+	}
+
+	cr, err := c.CommissionRate(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatalf("commissionRate: %v", err)
+	}
+	if ParseFloat(cr.TakerCommissionRate) <= 0 || ParseFloat(cr.MakerCommissionRate) < 0 {
+		t.Fatalf("live commission rates maker=%s taker=%s", cr.MakerCommissionRate, cr.TakerCommissionRate)
+	}
+
+	buckets, err := c.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatalf("account buckets: %v", err)
+	}
+	if buckets.WalletBalance != ParseFloat(acct.TotalWalletBalance) {
+		t.Fatalf("wallet bucket %v != account wallet %s", buckets.WalletBalance, acct.TotalWalletBalance)
+	}
+	if buckets.AvailableMargin != ParseFloat(acct.AvailableBalance) {
+		t.Fatalf("available margin bucket %v != account available %s", buckets.AvailableMargin, acct.AvailableBalance)
 	}
 
 	if err := c.LoadExchangeFilters(ctx); err != nil {

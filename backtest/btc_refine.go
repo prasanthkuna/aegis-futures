@@ -73,6 +73,13 @@ func RunBTCRefine(ctx context.Context, r *Runner, symbol string, days int) ([]BT
 	if err != nil {
 		return nil, 0, err
 	}
+	startT, endT := time.Now().UTC().Add(-time.Duration(days)*24*time.Hour), time.Now().UTC()
+	if len(ds.Timeline) > 0 {
+		startT, endT = ds.Timeline[0], ds.Timeline[len(ds.Timeline)-1]
+	}
+	if err := LoadLiveCosts(ctx, []string{symbol}, startT, endT); err != nil {
+		return nil, 0, err
+	}
 	bars5m := ds.All[symbol]
 	if len(bars5m) < 500 {
 		return nil, 0, fmt.Errorf("insufficient %s bars", symbol)
@@ -221,9 +228,16 @@ func runOneBTCStrategySized(name string, fn BTCStrategyFunc, bars []Bar, oosIdx 
 		} else {
 			pnl = (pos.entry - px) * qty
 		}
-		fee := (pos.entry*qty + px*qty) * takerFeeBps / 10000
+		fee, ferr := tradeFeeUSD(pos.entry, px, qty)
+		if ferr != nil {
+			return
+		}
+		fund, ferr := fundingCostUSD("BTCUSDT", pos.side, qty, pos.entryTime, at)
+		if ferr != nil {
+			return
+		}
 		slip := px * qty * slippageBps / 10000
-		net := pnl - fee - slip
+		net := pnl - fee - slip - fund
 		rMult := 0.0
 		if pos.riskUSD > 0 {
 			rMult = pnl / pos.riskUSD
@@ -232,7 +246,7 @@ func runOneBTCStrategySized(name string, fn BTCStrategyFunc, bars []Bar, oosIdx 
 			Symbol: "BTCUSDT", Side: pos.side, Playbook: name,
 			EntryTime: pos.entryTime, ExitTime: at,
 			EntryPx: pos.entry, ExitPx: px, RMultiple: rMult,
-			PnLUSD: net, FeesUSD: fee + slip, Reason: reason, IsOOS: isOOS,
+			PnLUSD: net, FeesUSD: fee + slip + fund, Reason: reason, IsOOS: isOOS,
 		})
 		equity += net
 		if equity > peak {

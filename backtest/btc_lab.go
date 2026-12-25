@@ -14,15 +14,15 @@ import (
 
 // BTCLabResult is one custom BTC strategy backtest.
 type BTCLabResult struct {
-	Name      string
-	NetPnL    float64
-	OOSPnL    float64
-	PF        float64
-	OOSPF     float64
-	MaxDD     float64
-	Trades    int
-	WinRate   float64
-	ExpectR   float64
+	Name       string
+	NetPnL     float64
+	OOSPnL     float64
+	PF         float64
+	OOSPF      float64
+	MaxDD      float64
+	Trades     int
+	WinRate    float64
+	ExpectR    float64
 	Profitable bool
 }
 
@@ -62,6 +62,13 @@ func RunBTCLab(ctx context.Context, r *Runner, symbol string, days int) ([]BTCLa
 	}
 	ds, err = FilterDataset(ds, []string{symbol})
 	if err != nil {
+		return nil, 0, err
+	}
+	startT, endT := time.Now().UTC().Add(-time.Duration(days)*24*time.Hour), time.Now().UTC()
+	if len(ds.Timeline) > 0 {
+		startT, endT = ds.Timeline[0], ds.Timeline[len(ds.Timeline)-1]
+	}
+	if err := LoadLiveCosts(ctx, []string{symbol}, startT, endT); err != nil {
 		return nil, 0, err
 	}
 	bars := ds.All[symbol]
@@ -224,12 +231,12 @@ func tuneBTCLab(bars []Bar, oosIdx int) []BTCLabResult {
 func runOneBTCStrategy(name string, fn BTCStrategyFunc, bars []Bar, oosIdx int, par btcLabParams) BTCLabResult {
 	riskUSD := config.RiskPerTradeUSD
 	var (
-		pos      *btcPos
-		trades   []Trade
-		equity   = config.ActiveCapitalUSD
-		peak     = equity
-		maxDD    float64
-		coolLeft int
+		pos       *btcPos
+		trades    []Trade
+		equity    = config.ActiveCapitalUSD
+		peak      = equity
+		maxDD     float64
+		coolLeft  int
 		dayTrades map[int]int
 	)
 	dayTrades = map[int]int{}
@@ -249,9 +256,16 @@ func runOneBTCStrategy(name string, fn BTCStrategyFunc, bars []Bar, oosIdx int, 
 		} else {
 			pnl = (pos.entry - px) * qty
 		}
-		fee := (pos.entry*qty + px*qty) * takerFeeBps / 10000
+		fee, ferr := tradeFeeUSD(pos.entry, px, qty)
+		if ferr != nil {
+			return
+		}
+		fund, ferr := fundingCostUSD("BTCUSDT", pos.side, qty, pos.entryTime, at)
+		if ferr != nil {
+			return
+		}
 		slip := px * qty * slippageBps / 10000
-		net := pnl - fee - slip
+		net := pnl - fee - slip - fund
 		rMult := 0.0
 		if pos.riskUSD > 0 {
 			rMult = pnl / pos.riskUSD
@@ -260,7 +274,7 @@ func runOneBTCStrategy(name string, fn BTCStrategyFunc, bars []Bar, oosIdx int, 
 			Symbol: "BTCUSDT", Side: pos.side, Playbook: name,
 			EntryTime: pos.entryTime, ExitTime: at,
 			EntryPx: pos.entry, ExitPx: px, RMultiple: rMult,
-			PnLUSD: net, FeesUSD: fee + slip, Reason: reason, IsOOS: isOOS,
+			PnLUSD: net, FeesUSD: fee + slip + fund, Reason: reason, IsOOS: isOOS,
 		})
 		equity += net
 		if equity > peak {
@@ -404,12 +418,12 @@ func resampleBars(bars []Bar, n int) []Bar {
 	for i := 0; i+n <= len(bars); i += n {
 		chunk := bars[i : i+n]
 		b := Bar{
-			OpenTime: chunk[0].OpenTime,
+			OpenTime:  chunk[0].OpenTime,
 			CloseTime: chunk[n-1].CloseTime,
-			Open: chunk[0].Open,
-			Close: chunk[n-1].Close,
-			High: chunk[0].High,
-			Low: chunk[0].Low,
+			Open:      chunk[0].Open,
+			Close:     chunk[n-1].Close,
+			High:      chunk[0].High,
+			Low:       chunk[0].Low,
 		}
 		for _, c := range chunk {
 			if c.High > b.High {

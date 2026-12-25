@@ -115,22 +115,23 @@ func (m *Manager) Apply(ctx context.Context, pos *guardian.InternalPosition, act
 				}
 			}
 		}
-		if err := m.Execution.CancelProtectiveOrders(ctx, pos.Symbol); err != nil {
-			return err
-		}
 		if err := m.Execution.EmergencyClose(ctx, pos.Symbol, pos.Side, qty); err != nil {
 			return err
 		}
+		left := m.Execution.OwnedQty(pos.Symbol)
 		if act.ClosePct < 1 {
-			pos.RemainingQty = remain - qty
+			pos.RemainingQty = left
 			if pos.RemainingQty < 0 {
 				pos.RemainingQty = 0
 			}
 			pos.PartialPct = act.ClosePct
 		} else {
-			pos.RemainingQty = 0
-			if err := m.Execution.CancelProtectiveOrders(ctx, pos.Symbol); err != nil {
-				return err
+			pos.RemainingQty = left
+			if left <= 0 {
+				if err := m.Execution.CancelProtectiveOrders(ctx, pos.Symbol); err != nil {
+					return err
+				}
+				pos.RemainingQty = 0
 			}
 			pos.ExitPhase = act.Phase
 			return nil

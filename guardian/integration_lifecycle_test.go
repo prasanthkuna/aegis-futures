@@ -56,18 +56,30 @@ func attachJournal(t *testing.T, svc *execution.Service) *sql.DB {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("postgres: %v", err)
 	}
-	root := filepath.Join("..", "aegis", "migrations")
-	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
-		body, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(string(body)); err != nil {
-			t.Fatalf("apply %s: %v", name, err)
-		}
+	migCtx, migCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer migCancel()
+	if err := ledger.ApplyMigrations(migCtx, db, filepath.Join("..", "aegis", "migrations")); err != nil {
+		t.Fatal(err)
+	}
+	lockConn, err := ledger.HoldAdvisoryLock(migCtx, db, ledger.TestDBLockKey)
+	if err != nil {
+		t.Fatalf("test db lock: %v", err)
+	}
+	demoConn, err := ledger.HoldAdvisoryLock(migCtx, db, ledger.DemoAccountLockKey)
+	if err != nil {
+		ledger.ReleaseAdvisoryLock(lockConn, ledger.TestDBLockKey)
+		t.Fatalf("demo account lock: %v", err)
 	}
 	svc.SetJournal(ledger.Journal{Store: ledger.NewSQL(ledger.SQLFromStdlib(db))})
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = svc.FlattenOwned(ctx)
+		_ = svc.CancelOwnedOrders(ctx, "")
+		ledger.ReleaseAdvisoryLock(demoConn, ledger.DemoAccountLockKey)
+		ledger.ReleaseAdvisoryLock(lockConn, ledger.TestDBLockKey)
+		_ = db.Close()
+	})
 	return db
 }
 

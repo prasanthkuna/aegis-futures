@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	takerFeeBps   = 4.0
-	slippageBps   = 2.0
-	warmupBars    = 25
+	slippageBps = 2.0
+	warmupBars  = 25
 )
 
 type Trade struct {
@@ -73,6 +72,17 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	symbols := make([]string, 0, len(ds.All))
+	for sym := range ds.All {
+		symbols = append(symbols, sym)
+	}
+	start, end := time.Now().UTC().Add(-time.Duration(cfg.Days)*24*time.Hour), time.Now().UTC()
+	if len(ds.Timeline) > 0 {
+		start, end = ds.Timeline[0], ds.Timeline[len(ds.Timeline)-1]
+	}
+	if err := LoadLiveCosts(ctx, symbols, start, end); err != nil {
+		return nil, err
+	}
 	if cfg.OOSStartFrac > 0 && cfg.OOSStartFrac < 1 {
 		ds.OOSStart = ds.Timeline[int(float64(len(ds.Timeline))*cfg.OOSStartFrac)]
 	}
@@ -82,6 +92,21 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (*Result, error) {
 func (r *Runner) RunDataset(ds *Dataset, cfg RunConfig) (*Result, error) {
 	if ds == nil {
 		return nil, fmt.Errorf("nil dataset")
+	}
+	if _, err := currentLiveCosts(); err != nil {
+		symbols := make([]string, 0, len(ds.All))
+		for sym := range ds.All {
+			symbols = append(symbols, sym)
+		}
+		start, end := time.Now().UTC().Add(-60*24*time.Hour), time.Now().UTC()
+		if len(ds.Timeline) > 0 {
+			start, end = ds.Timeline[0], ds.Timeline[len(ds.Timeline)-1]
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if loadErr := LoadLiveCosts(ctx, symbols, start, end); loadErr != nil {
+			return nil, loadErr
+		}
 	}
 	if cfg.UniverseTopN <= 0 {
 		cfg.UniverseTopN = 30
@@ -130,8 +155,15 @@ func (r *Runner) RunDataset(ds *Dataset, cfg RunConfig) (*Result, error) {
 		} else {
 			pnl = (pos.EntryPrice - exitPx) * qty
 		}
-		fee := (pos.EntryPrice*qty + exitPx*qty) * takerFeeBps / 10000
-		net := pnl - fee
+		fee, ferr := tradeFeeUSD(pos.EntryPrice, exitPx, qty)
+		if ferr != nil {
+			return
+		}
+		fund, ferr := fundingCostUSD(pos.Symbol, pos.Side, qty, time.UnixMilli(pos.EntryTime).UTC(), at)
+		if ferr != nil {
+			return
+		}
+		net := pnl - fee - fund
 		rMult := 0.0
 		if pos.RiskUSD > 0 {
 			rMult = pnl / pos.RiskUSD
@@ -140,10 +172,10 @@ func (r *Runner) RunDataset(ds *Dataset, cfg RunConfig) (*Result, error) {
 			Symbol: pos.Symbol, Side: pos.Side, Playbook: pos.Playbook, Session: pos.Session,
 			Strength: pos.StrengthAtEntry, EntryTime: time.UnixMilli(pos.EntryTime).UTC(),
 			ExitTime: at, EntryPx: pos.EntryPrice, ExitPx: exitPx,
-			RMultiple: rMult, PnLUSD: net, FeesUSD: fee, Reason: reason, IsOOS: isOOS,
+			RMultiple: rMult, PnLUSD: net, FeesUSD: fee + fund, Reason: reason, IsOOS: isOOS,
 		})
 		gross += pnl
-		fees += fee
+		fees += fee + fund
 		equity += net
 		if equity > peak {
 			peak = equity
@@ -222,7 +254,7 @@ func (r *Runner) RunDataset(ds *Dataset, cfg RunConfig) (*Result, error) {
 		out := signal.Rank(signal.RankInput{
 			Now: t, Symbols: inputs, TradesToday: tradesDay,
 			MinTradesPerDay: config.MinTradesPerDay,
-			Armed: true, CanTrade: tradesDay < maxDay,
+			Armed:           true, CanTrade: tradesDay < maxDay,
 			InPosition: false, TradingEnabled: true, Paused: false,
 			KillSwitch: false, RiskOK: true, BotState: "SCANNING", MarketHealthy: true,
 			PlaybooksOnly: cfg.PlaybooksOnly, FloorOverride: cfg.FloorOverride,

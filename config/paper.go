@@ -2,8 +2,6 @@ package config
 
 import "sync"
 
-const PaperTakerFeeBps = 4.0 // matches backtest assumption
-
 var (
 	paperMu     sync.RWMutex
 	paperModeOn bool

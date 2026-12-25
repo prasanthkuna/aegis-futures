@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -8,6 +9,17 @@ import (
 	"encore.app/guardian"
 	"encore.app/model"
 )
+
+func (rt *Runtime) closePaperPosition(ctx context.Context, pos *guardian.InternalPosition, mark float64, reason string) (PaperTrade, error) {
+	if rt.paper == nil {
+		return PaperTrade{}, nil
+	}
+	rate, err := rt.liveTakerFeeRate(ctx, pos.Symbol)
+	if err != nil {
+		return PaperTrade{}, err
+	}
+	return rt.paper.Close(pos, mark, reason, rate), nil
+}
 
 type PaperTrade struct {
 	ID         int64
@@ -37,8 +49,8 @@ func NewPaperLedger() *PaperLedger {
 	return &PaperLedger{}
 }
 
-func paperFee(entry, exit, qty float64) float64 {
-	return (entry*qty + exit*qty) * config.PaperTakerFeeBps / 10000
+func paperFee(entry, exit, qty, takerRate float64) float64 {
+	return (entry*qty + exit*qty) * takerRate
 }
 
 func paperGrossPnL(side model.Side, entry, exit, qty float64) float64 {
@@ -63,14 +75,14 @@ func paperExitPrice(pos *guardian.InternalPosition, mark float64, reason string)
 	return pos.EntryPrice
 }
 
-func (l *PaperLedger) Close(pos *guardian.InternalPosition, mark float64, reason string) PaperTrade {
+func (l *PaperLedger) Close(pos *guardian.InternalPosition, mark float64, reason string, takerRate float64) PaperTrade {
 	exitPx := paperExitPrice(pos, mark, reason)
 	qty := pos.Quantity
 	if pos.RemainingQty > 0 {
 		qty = pos.RemainingQty
 	}
 	gross := paperGrossPnL(pos.Side, pos.EntryPrice, exitPx, qty)
-	fees := paperFee(pos.EntryPrice, exitPx, qty)
+	fees := paperFee(pos.EntryPrice, exitPx, qty, takerRate)
 	net := gross - fees
 	risk := pos.RiskUSD
 	if risk <= 0 {

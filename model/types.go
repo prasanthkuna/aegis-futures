@@ -56,6 +56,9 @@ type DashboardSummary struct {
 	WeeklyPnL        float64 `json:"weeklyPnl"`
 	FeesPaid         float64 `json:"feesPaid"`
 	FundingPaid      float64 `json:"fundingPaid"`
+	DepositsTransfers float64 `json:"depositsTransfers"`
+	WalletBalance    float64 `json:"walletBalance"`
+	UnrealizedPnL    float64 `json:"unrealizedPnl"`
 	CurrentDrawdown  float64 `json:"currentDrawdown"`
 	KillSwitchActive bool    `json:"killSwitchActive"`
 	LastTradeSymbol  string  `json:"lastTradeSymbol"`

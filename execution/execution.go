@@ -22,9 +22,12 @@ type Service struct {
 	seq     atomic.Uint64
 	liveN   atomic.Uint64
 
-	mu      sync.Mutex
-	owned   map[string]ownedPos
-	pending map[string]string // symbol -> unresolved client order id
+	mu           sync.Mutex
+	owned        map[string]ownedPos
+	pending      map[string]string // symbol -> unresolved client order id
+	pendingClose map[string]string // symbol -> unresolved close client order id
+	lastCloseOID map[string]int64
+	lastCloseCID map[string]string
 }
 
 type ownedPos struct {
@@ -35,9 +38,12 @@ type ownedPos struct {
 
 func New(client *binanceex.Client) *Service {
 	return &Service{
-		Client:  client,
-		owned:   make(map[string]ownedPos),
-		pending: make(map[string]string),
+		Client:       client,
+		owned:        make(map[string]ownedPos),
+		pending:      make(map[string]string),
+		pendingClose: make(map[string]string),
+		lastCloseOID: make(map[string]int64),
+		lastCloseCID: make(map[string]string),
 	}
 }
 
@@ -76,11 +82,12 @@ type EntryResult struct {
 }
 
 type CloseFill struct {
-	ExitPrice float64
-	Quantity  float64
-	Fees      float64
-	Funding   float64
-	Realized  float64
+	ExitPrice    float64
+	Quantity     float64
+	Fees         float64
+	Funding      float64
+	Realized     float64
+	CloseOrderID int64
 }
 
 func (s *Service) nextClientOrderID(prefix, symbol string) string {
@@ -136,8 +143,11 @@ func (s *Service) EnsureReady(ctx context.Context, symbol string) error {
 }
 
 func (s *Service) AvailableCapital(ctx context.Context, configCapital float64) (float64, error) {
-	if s.Client == nil {
-		return configCapital, nil
+	if s == nil || s.Client == nil {
+		return 0, fmt.Errorf("binance client unavailable")
+	}
+	if !s.Client.HasCredentials() {
+		return 0, fmt.Errorf("binance credentials unavailable")
 	}
 	acct, err := s.Client.Account(ctx)
 	if err != nil {
@@ -145,15 +155,12 @@ func (s *Service) AvailableCapital(ctx context.Context, configCapital float64) (
 	}
 	avail := binanceex.ParseFloat(acct.AvailableBalance)
 	if avail <= 0 {
-		avail = binanceex.ParseFloat(acct.TotalWalletBalance)
+		return 0, nil
 	}
-	if configCapital <= 0 {
-		return avail, nil
+	if configCapital > 0 && configCapital < avail {
+		return configCapital, nil
 	}
-	if avail > 0 && avail < configCapital {
-		return avail, nil
-	}
-	return configCapital, nil
+	return avail, nil
 }
 
 func marketablePrice(side model.Side, bid, ask, last float64) float64 {
@@ -286,6 +293,62 @@ func (s *Service) pendingID(symbol string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.pending[symbol]
+}
+
+func (s *Service) setPendingClose(symbol, clientID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingClose == nil {
+		s.pendingClose = make(map[string]string)
+	}
+	s.pendingClose[symbol] = clientID
+}
+
+func (s *Service) pendingCloseID(symbol string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingClose[symbol]
+}
+
+func (s *Service) clearPendingClose(symbol string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pendingClose, symbol)
+}
+
+func (s *Service) recordCloseOrder(symbol, clientID string, orderID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastCloseOID == nil {
+		s.lastCloseOID = make(map[string]int64)
+	}
+	if s.lastCloseCID == nil {
+		s.lastCloseCID = make(map[string]string)
+	}
+	if orderID > 0 {
+		s.lastCloseOID[symbol] = orderID
+	}
+	if clientID != "" {
+		s.lastCloseCID[symbol] = clientID
+	}
+}
+
+func (s *Service) LastCloseOrderID(symbol string) int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastCloseOID[symbol]
+}
+
+func (s *Service) LastCloseClientOrderID(symbol string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastCloseCID[symbol]
 }
 
 func (s *Service) placeOrder(ctx context.Context, p url.Values) (*binanceex.OrderResponse, error) {
@@ -460,6 +523,19 @@ func (s *Service) unresolvedClientID(symbol string) (string, error) {
 func (s *Service) reconcileExisting(ctx context.Context, req EntryRequest, clientID string, qty, price float64) (*EntryResult, error) {
 	q, err := s.queryOrder(ctx, req.Symbol, clientID, 0)
 	if err != nil {
+		if binanceex.IsOrderDoesNotExist(err) {
+			resolved, rerr := s.resolveUnknownIfAbsent(ctx, req.Symbol, clientID, false)
+			if rerr != nil {
+				jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+				return nil, journalUnknownError(clientID, req.Symbol, rerr, jerr)
+			}
+			if resolved {
+				s.mu.Lock()
+				delete(s.pending, req.Symbol)
+				s.mu.Unlock()
+				return nil, fmt.Errorf("%s", UnknownNotFoundReason)
+			}
+		}
 		jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
 		return nil, journalUnknownError(clientID, req.Symbol, err, jerr)
 	}
@@ -537,7 +613,7 @@ func (s *Service) placeAndReconcile(ctx context.Context, symbol, side, typ, tif,
 	if err != nil {
 		q, qerr := s.queryOrder(ctx, symbol, clientID, 0)
 		if qerr != nil {
-			if binanceex.IsDefiniteReject(err) && binanceex.IsOrderNotFound(qerr) {
+			if binanceex.IsDefiniteReject(err) && binanceex.IsOrderDoesNotExist(qerr) {
 				return nil, StateFailed, err
 			}
 			return nil, StateUnknown, &UnknownError{ClientOrderID: clientID, Symbol: symbol, Cause: fmt.Errorf("%v (query: %v)", err, qerr)}
@@ -556,6 +632,102 @@ func (s *Service) placeAndReconcile(ctx context.Context, symbol, side, typ, tif,
 		return res, StateFilled, nil
 	}
 	return res, StateFailed, nil
+}
+
+func (s *Service) intentCreatedAt(clientID string) time.Time {
+	if s.Journal == nil {
+		return time.Time{}
+	}
+	ms, _, _, err := s.Journal.LookupIntent(clientID)
+	if err != nil || ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
+func (s *Service) waitUnknownGrace(ctx context.Context, clientID string) error {
+	created := s.intentCreatedAt(clientID)
+	if created.IsZero() {
+		created = time.Now().Add(-config.UnknownNotFoundGrace)
+	}
+	remain := config.UnknownNotFoundGrace - time.Since(created)
+	if remain <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(remain)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// resolveUnknownIfAbsent transitions an UNKNOWN intent to NOT_FOUND only when
+// Binance confirms -2013 and open orders, recent fills, and position vs tracked
+// size all show the order never executed. Ambiguity keeps UNKNOWN.
+func (s *Service) resolveUnknownIfAbsent(ctx context.Context, symbol, clientID string, reduceOnly bool) (bool, error) {
+	if err := s.waitUnknownGrace(ctx, clientID); err != nil {
+		return false, err
+	}
+	q, err := s.Client.GetOrder(ctx, symbol, clientID, 0)
+	if err == nil && q != nil {
+		return false, nil
+	}
+	if err != nil && !binanceex.IsOrderDoesNotExist(err) {
+		return false, err
+	}
+
+	opens, oerr := s.Client.OpenOrders(ctx, symbol)
+	if oerr != nil {
+		return false, oerr
+	}
+	for _, o := range opens {
+		if o.ClientOrderID == clientID {
+			return false, nil
+		}
+	}
+	algos, aerr := s.Client.OpenAlgoOrders(ctx, symbol)
+	if aerr != nil {
+		return false, aerr
+	}
+	for _, o := range algos {
+		if o.ClientAlgoID == clientID {
+			return false, nil
+		}
+	}
+
+	since := s.intentCreatedAt(clientID)
+	startMs := since.UnixMilli()
+	if startMs <= 0 {
+		startMs = time.Now().Add(-2 * config.UnknownNotFoundGrace).UnixMilli()
+	}
+	trades, terr := s.Client.UserTradesSince(ctx, symbol, 0, startMs)
+	if terr != nil {
+		return false, terr
+	}
+	if len(trades) > 0 {
+		return false, nil
+	}
+
+	liveQty, _, perr := s.exchangePosition(ctx, symbol)
+	if perr != nil {
+		return false, perr
+	}
+	tracked, _ := s.ownedQty(symbol)
+	if reduceOnly {
+		if math.Abs(math.Abs(liveQty)-tracked) > 1e-8 {
+			return false, nil
+		}
+	} else if math.Abs(liveQty) > 1e-8 || tracked > 1e-8 {
+		return false, nil
+	}
+
+	if jerr := s.journalOutcome(clientID, UnknownNotFoundReason, StateNotFound, 0, 0, 0, 0); jerr != nil {
+		return false, jerr
+	}
+	return true, nil
 }
 
 func (s *Service) queryOrder(ctx context.Context, symbol, clientID string, orderID int64) (*binanceex.OrderResponse, error) {
@@ -851,9 +1023,88 @@ func (s *Service) aegisCloseQty(symbol string, liveQty float64, liveSide, wantSi
 	return closeQty, side, true
 }
 
+func (s *Service) unresolvedCloseID(symbol string) (string, error) {
+	if id := s.pendingCloseID(symbol); id != "" {
+		return id, nil
+	}
+	if s.Journal == nil {
+		return "", fmt.Errorf("order journal unavailable")
+	}
+	id, err := s.Journal.LookupUnresolvedClose(symbol)
+	if err != nil {
+		return "", fmt.Errorf("order journal unresolved close lookup failed: %w", err)
+	}
+	if id != "" {
+		s.setPendingClose(symbol, id)
+	}
+	return id, nil
+}
+
+func (s *Service) reconcileCloseOrder(ctx context.Context, symbol, clientID string) (*binanceex.OrderResponse, error) {
+	q, err := s.queryOrder(ctx, symbol, clientID, 0)
+	if err == nil {
+		return q, nil
+	}
+	if !binanceex.IsOrderDoesNotExist(err) {
+		jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+		return nil, journalUnknownError(clientID, symbol, err, jerr)
+	}
+	resolved, rerr := s.resolveUnknownIfAbsent(ctx, symbol, clientID, true)
+	if rerr != nil {
+		jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+		return nil, journalUnknownError(clientID, symbol, rerr, jerr)
+	}
+	if resolved {
+		s.clearPendingClose(symbol)
+		return nil, fmt.Errorf("%s", UnknownNotFoundReason)
+	}
+	jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+	return nil, journalUnknownError(clientID, symbol, err, jerr)
+}
+
+func (s *Service) verifiedCloseFill(ctx context.Context, symbol, clientID string, resp *binanceex.OrderResponse) (float64, int64, string, error) {
+	ord := resp
+	if ord == nil || binanceex.ParseFloat(ord.ExecutedQty) <= 0 || ord.OrderID == 0 {
+		q, err := s.queryOrder(ctx, symbol, clientID, 0)
+		if err != nil {
+			return 0, 0, "", err
+		}
+		ord = q
+	}
+	filled := binanceex.ParseFloat(ord.ExecutedQty)
+	if trades, err := s.Client.UserTrades(ctx, symbol, ord.OrderID); err == nil && len(trades) > 0 {
+		var qty float64
+		for _, t := range trades {
+			qty += binanceex.ParseFloat(t.Qty)
+		}
+		if qty > 0 {
+			filled = qty
+		}
+	}
+	return filled, ord.OrderID, ord.Status, nil
+}
+
+func (s *Service) rearmProtectiveIfNeeded(ctx context.Context, symbol string, side model.Side) error {
+	remain, ok := s.ownedQty(symbol)
+	if !ok || remain <= 1e-12 {
+		return s.CancelProtectiveOrders(ctx, symbol)
+	}
+	algos, err := s.Client.OpenAlgoOrders(ctx, symbol)
+	if err != nil {
+		return err
+	}
+	for _, o := range algos {
+		if IsAegisClientOrderID(o.ClientAlgoID) && isProtectiveType(o.EffectiveType(), o.ReduceOnly, o.ClosePosition) {
+			return nil
+		}
+	}
+	return fmt.Errorf("protective stop missing after incomplete close on %s remaining %.8f", symbol, remain)
+}
+
 // EmergencyFlatten sends a reduce-only market order for the Aegis-owned remaining qty.
 // Close size is capped to min(|aegisTrackedQty|, |exchangePosAmt|) in Aegis's tracked
 // direction and never flattens unrelated quantity on the same symbol.
+// Protective SL/TP stay armed until the close fill is verified and the position is reduced/flat.
 func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side model.Side, qty float64) error {
 	if s.Client == nil {
 		return fmt.Errorf("binance client not configured")
@@ -862,7 +1113,6 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 	if !hasOwned || owned.Qty <= 0 {
 		return nil
 	}
-	_ = s.CancelProtectiveOrders(ctx, symbol)
 	deadline := time.Now().Add(config.FlattenTimeout)
 	var lastErr error
 	remain := owned.Qty
@@ -871,6 +1121,52 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 	}
 	startRemain := remain
 	for time.Now().Before(deadline) {
+		if unresolved, uerr := s.unresolvedCloseID(symbol); uerr != nil {
+			return uerr
+		} else if unresolved != "" {
+			ord, rerr := s.reconcileCloseOrder(ctx, symbol, unresolved)
+			if rerr != nil {
+				if IsUnknown(rerr) {
+					_ = s.rearmProtectiveIfNeeded(ctx, symbol, side)
+					return rerr
+				}
+				lastErr = rerr
+				continue
+			}
+			filled, orderID, status, verr := s.verifiedCloseFill(ctx, symbol, unresolved, ord)
+			if verr != nil {
+				jerr := s.journalOutcome(unresolved, StateUnknown, StateUnknown, 0, 0, 0, 0)
+				_ = s.rearmProtectiveIfNeeded(ctx, symbol, side)
+				return journalUnknownError(unresolved, symbol, verr, jerr)
+			}
+			s.recordCloseOrder(symbol, unresolved, orderID)
+			if filled > 0 {
+				s.reduceOwned(symbol, filled)
+				remain -= filled
+			}
+			intent := StateFailed
+			if filled > 0 {
+				intent = StateFilled
+			}
+			if jerr := s.journalOutcome(unresolved, status, intent, orderID, 0, filled, 0); jerr != nil {
+				return jerr
+			}
+			s.clearPendingClose(symbol)
+			liveQty, _, perr := s.exchangePosition(ctx, symbol)
+			if perr != nil {
+				return perr
+			}
+			if math.Abs(liveQty) < 1e-12 || remain <= 1e-12 {
+				s.clearOwned(symbol)
+				_ = s.CancelProtectiveOrders(ctx, symbol)
+				return nil
+			}
+			if err := s.rearmProtectiveIfNeeded(ctx, symbol, side); err != nil {
+				return err
+			}
+			continue
+		}
+
 		liveQty, liveSide, err := s.exchangePosition(ctx, symbol)
 		if err != nil {
 			lastErr = err
@@ -879,16 +1175,19 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		}
 		if math.Abs(liveQty) < 1e-12 {
 			s.clearOwned(symbol)
+			_ = s.CancelProtectiveOrders(ctx, symbol)
 			return nil
 		}
 		if remain <= 1e-12 {
 			s.clearOwned(symbol)
+			_ = s.CancelProtectiveOrders(ctx, symbol)
 			return nil
 		}
 		useQty, useSide, ok := s.aegisCloseQty(symbol, liveQty, liveSide, side, remain)
 		if !ok {
 			if remain < startRemain || remain <= 1e-12 {
 				s.clearOwned(symbol)
+				_ = s.CancelProtectiveOrders(ctx, symbol)
 				return nil
 			}
 			return fmt.Errorf("refusing to flatten %s: exchange position is not in Aegis tracked direction", symbol)
@@ -904,7 +1203,9 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 			continue
 		}
 		clientID := s.nextClientOrderID(PrefixFlatten, symbol)
+		s.setPendingClose(symbol, clientID)
 		if jerr := s.journalIntent(symbol, closeSide(useSide), "MARKET", clientID, 0, rounded, true); jerr != nil {
+			s.clearPendingClose(symbol)
 			return jerr
 		}
 		p := url.Values{}
@@ -914,37 +1215,76 @@ func (s *Service) EmergencyFlatten(ctx context.Context, symbol string, side mode
 		p.Set("reduceOnly", "true")
 		p.Set("newClientOrderId", clientID)
 		p.Set("quantity", qtyStr)
-		if _, err := s.placeOrder(ctx, p); err != nil {
-			lastErr = err
-			if jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0); jerr != nil {
-				return journalUnknownError(clientID, symbol, err, jerr)
+		resp, perr := s.placeOrder(ctx, p)
+		if perr != nil {
+			q, qerr := s.queryOrder(ctx, symbol, clientID, 0)
+			if qerr != nil {
+				jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+				_ = s.rearmProtectiveIfNeeded(ctx, symbol, useSide)
+				return journalUnknownError(clientID, symbol, fmt.Errorf("%v (query: %v)", perr, qerr), jerr)
 			}
-		} else {
-			if jerr := s.journalOutcome(clientID, StateFilled, StateFilled, 0, 0, rounded, 0); jerr != nil {
-				remain -= rounded
-				s.reduceOwned(symbol, rounded)
+			resp = q
+		}
+		filled, orderID, status, verr := s.verifiedCloseFill(ctx, symbol, clientID, resp)
+		if verr != nil {
+			jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+			_ = s.rearmProtectiveIfNeeded(ctx, symbol, useSide)
+			return journalUnknownError(clientID, symbol, verr, jerr)
+		}
+		s.recordCloseOrder(symbol, clientID, orderID)
+		if filled <= 0 {
+			if jerr := s.journalOutcome(clientID, status, StateFailed, orderID, 0, 0, 0); jerr != nil {
 				return jerr
 			}
-			remain -= rounded
-			s.reduceOwned(symbol, rounded)
+			s.clearPendingClose(symbol)
+			lastErr = fmt.Errorf("close not filled: %s", status)
+			if err := s.rearmProtectiveIfNeeded(ctx, symbol, useSide); err != nil {
+				return err
+			}
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
+		intent := StateFilled
+		if jerr := s.journalOutcome(clientID, status, intent, orderID, 0, filled, 0); jerr != nil {
+			s.reduceOwned(symbol, filled)
+			return jerr
+		}
+		s.clearPendingClose(symbol)
+		s.reduceOwned(symbol, filled)
+		remain -= filled
+		liveAfter, _, aerr := s.exchangePosition(ctx, symbol)
+		if aerr != nil {
+			return aerr
+		}
+		ownedLeft, still := s.ownedQty(symbol)
+		if math.Abs(liveAfter) < 1e-12 || !still || ownedLeft <= 1e-12 {
+			s.clearOwned(symbol)
+			_ = s.CancelProtectiveOrders(ctx, symbol)
+			return nil
+		}
+		if err := s.rearmProtectiveIfNeeded(ctx, symbol, useSide); err != nil {
+			return err
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	liveQty, liveSide, err := s.exchangePosition(ctx, symbol)
 	if err == nil && math.Abs(liveQty) < 1e-12 {
 		s.clearOwned(symbol)
+		_ = s.CancelProtectiveOrders(ctx, symbol)
 		return nil
 	}
 	if remain <= 1e-12 {
 		s.clearOwned(symbol)
+		_ = s.CancelProtectiveOrders(ctx, symbol)
 		return nil
 	}
 	if _, _, ok := s.aegisCloseQty(symbol, liveQty, liveSide, side, remain); err == nil && !ok && math.Abs(liveQty) > 1e-12 {
-		// Exchange leftover is unrelated or opposite; Aegis tracked qty is gone.
 		if ownedLeft, still := s.ownedQty(symbol); !still || ownedLeft <= 1e-12 {
+			_ = s.CancelProtectiveOrders(ctx, symbol)
 			return nil
 		}
 	}
+	_ = s.rearmProtectiveIfNeeded(ctx, symbol, side)
 	if lastErr != nil {
 		return fmt.Errorf("flatten incomplete: %w", lastErr)
 	}
@@ -993,14 +1333,22 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 		owned[sym] = true
 	}
 	for _, o := range orders {
-		if IsAegisClientOrderID(o.ClientOrderID) {
-			_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
+		if !IsAegisClientOrderID(o.ClientOrderID) {
+			continue
 		}
+		if isProtectiveType(o.Type, o.ReduceOnly, o.ClosePosition) {
+			continue
+		}
+		_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
 	}
 	for _, o := range algos {
-		if IsAegisClientOrderID(o.ClientAlgoID) {
-			_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
+		if !IsAegisClientOrderID(o.ClientAlgoID) {
+			continue
 		}
+		if isProtectiveType(o.EffectiveType(), o.ReduceOnly, o.ClosePosition) {
+			continue
+		}
+		_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
 	}
 	deadline := time.Now().Add(config.FlattenTimeout)
 	for time.Now().Before(deadline) {
@@ -1031,16 +1379,26 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 		openAlgo, _ := s.Client.OpenAlgoOrders(ctx, "")
 		aegisLeft := 0
 		for _, o := range open {
-			if IsAegisClientOrderID(o.ClientOrderID) {
-				aegisLeft++
-				_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
+			if !IsAegisClientOrderID(o.ClientOrderID) {
+				continue
 			}
+			if left > 0 && isProtectiveType(o.Type, o.ReduceOnly, o.ClosePosition) {
+				aegisLeft++
+				continue
+			}
+			aegisLeft++
+			_ = s.Client.CancelOrder(ctx, o.Symbol, o.OrderID)
 		}
 		for _, o := range openAlgo {
-			if IsAegisClientOrderID(o.ClientAlgoID) {
-				aegisLeft++
-				_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
+			if !IsAegisClientOrderID(o.ClientAlgoID) {
+				continue
 			}
+			if left > 0 && isProtectiveType(o.EffectiveType(), o.ReduceOnly, o.ClosePosition) {
+				aegisLeft++
+				continue
+			}
+			aegisLeft++
+			_ = s.Client.CancelAlgoOrder(ctx, o.AlgoID)
 		}
 		if left == 0 && aegisLeft == 0 {
 			return nil
@@ -1060,51 +1418,73 @@ func (s *Service) ReplaceStop(ctx context.Context, symbol string, side model.Sid
 // ReconcileClose loads exact closing fills, commissions, realized PnL, and funding
 // from exchange userTrades + income for an Aegis-owned symbol.
 func (s *Service) ReconcileClose(ctx context.Context, symbol string, side model.Side, entryTimeMs int64) (CloseFill, error) {
+	return s.ReconcileCloseByOrders(ctx, symbol, side, 0, s.LastCloseOrderID(symbol), entryTimeMs, time.Now().UnixMilli())
+}
+
+// ReconcileCloseByOrders matches fills and commissions strictly by entry and close order IDs.
+// Funding is scoped to the position open-to-close window.
+func (s *Service) ReconcileCloseByOrders(ctx context.Context, symbol string, side model.Side, entryOrderID, closeOrderID, entryTimeMs, closeTimeMs int64) (CloseFill, error) {
 	var out CloseFill
 	if s.Client == nil {
 		return out, fmt.Errorf("binance client not configured")
 	}
-	trades, err := s.Client.UserTradesSince(ctx, symbol, 0, entryTimeMs)
+	if closeOrderID <= 0 {
+		closeOrderID = s.LastCloseOrderID(symbol)
+	}
+	if closeOrderID <= 0 {
+		return out, fmt.Errorf("close order id required for exact fill accounting")
+	}
+	closeTrades, err := s.Client.UserTrades(ctx, symbol, closeOrderID)
 	if err != nil {
 		return out, err
 	}
-	wantClose := closeSide(side)
 	var closeNotional, closeQty, fees, realized float64
-	for _, t := range trades {
+	for _, t := range closeTrades {
+		if t.OrderID != 0 && t.OrderID != closeOrderID {
+			continue
+		}
 		q := binanceex.ParseFloat(t.Qty)
 		fees += binanceex.ParseFloat(t.Commission)
 		realized += binanceex.ParseFloat(t.RealizedPnl)
-		if wantClose != "" && !strings.EqualFold(t.Side, wantClose) {
-			continue
-		}
 		closeQty += q
 		closeNotional += binanceex.ParseFloat(t.Price) * q
 	}
 	if closeQty <= 0 {
-		return out, fmt.Errorf("no closing fills for %s since %d", symbol, entryTimeMs)
+		return out, fmt.Errorf("no closing fills for %s orderId %d", symbol, closeOrderID)
+	}
+	if entryOrderID > 0 {
+		entryTrades, eerr := s.Client.UserTrades(ctx, symbol, entryOrderID)
+		if eerr != nil {
+			return out, eerr
+		}
+		for _, t := range entryTrades {
+			if t.OrderID != 0 && t.OrderID != entryOrderID {
+				continue
+			}
+			fees += binanceex.ParseFloat(t.Commission)
+		}
 	}
 	out.ExitPrice = closeNotional / closeQty
 	out.Quantity = closeQty
 	out.Fees = fees
 	out.Realized = realized
+	out.CloseOrderID = closeOrderID
 
+	if entryTimeMs <= 0 {
+		return out, fmt.Errorf("entry time required to scope funding")
+	}
+	if closeTimeMs <= 0 {
+		closeTimeMs = time.Now().UnixMilli()
+	}
 	income, ierr := s.Client.Income(ctx, symbol, "FUNDING_FEE", entryTimeMs)
 	if ierr != nil {
 		return out, fmt.Errorf("funding income query failed: %w", ierr)
 	}
 	for _, rec := range income {
+		if rec.Time > 0 && (rec.Time < entryTimeMs || rec.Time > closeTimeMs) {
+			continue
+		}
 		out.Funding += binanceex.ParseFloat(rec.Income)
-	}
-	comm, cerr := s.Client.Income(ctx, symbol, "COMMISSION", entryTimeMs)
-	if cerr != nil {
-		return out, fmt.Errorf("commission income query failed: %w", cerr)
-	}
-	var cfee float64
-	for _, rec := range comm {
-		cfee += math.Abs(binanceex.ParseFloat(rec.Income))
-	}
-	if cfee > 0 {
-		out.Fees = cfee
 	}
 	return out, nil
 }

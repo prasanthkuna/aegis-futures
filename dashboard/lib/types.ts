@@ -11,6 +11,9 @@ export type Summary = {
   weeklyPnl: number;
   feesPaid: number;
   fundingPaid: number;
+  depositsTransfers?: number;
+  walletBalance?: number;
+  unrealizedPnl?: number;
   currentDrawdown: number;
   killSwitchActive: boolean;
   lastTradeSymbol: string;

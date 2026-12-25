@@ -223,7 +223,7 @@ func NormalizeOrderQtyPrice(f SymbolFilters, qty, price float64, market bool) (q
 			return "", "", 0, 0, err
 		}
 		if cmp < 0 {
-			return "", "", 0, 0, fmt.Errorf("%s notional %s below minNotional %s", f.Symbol, notional, f.MinNotional)
+			return "", "", 0, 0, fmt.Errorf("%s notional %s below minNotional %s; refusing to round quantity up", f.Symbol, notional, f.MinNotional)
 		}
 	}
 	return qtyStr, pxStr, qtyOut, pxOut, nil
