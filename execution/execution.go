@@ -66,10 +66,11 @@ func (s *Service) LiveClientWired() bool {
 }
 
 type EntryRequest struct {
-	Symbol     string
-	Side       model.Side
-	Quantity   float64
-	LimitPrice float64
+	Symbol      string
+	Side        model.Side
+	Quantity    float64
+	LimitPrice  float64
+	SlippageBps float64 // optional extra slippage through the book; 0 keeps ask/bid pricing
 }
 
 type EntryResult struct {
@@ -179,6 +180,16 @@ func marketablePrice(side model.Side, bid, ask, last float64) float64 {
 		return last * 0.9995
 	}
 	return last
+}
+
+func applyEntrySlippage(side model.Side, px, slippageBps float64) float64 {
+	if px <= 0 || slippageBps <= 0 {
+		return px
+	}
+	if side == model.SideLong {
+		return px * (1 + slippageBps/10000)
+	}
+	return px * (1 - slippageBps/10000)
 }
 
 func (s *Service) markOwned(symbol string, side model.Side, qty float64) {
@@ -428,6 +439,7 @@ func (s *Service) PlaceEntry(ctx context.Context, req EntryRequest) (*EntryResul
 	if bt, err := s.Client.BookTicker(metaCtx, req.Symbol); err == nil {
 		px = marketablePrice(req.Side, binanceex.ParseFloat(bt.BidPrice), binanceex.ParseFloat(bt.AskPrice), req.LimitPrice)
 	}
+	px = applyEntrySlippage(req.Side, px, req.SlippageBps)
 	qtyStr, pxStr, qty, price, err := binanceex.NormalizeOrderQtyPrice(f, req.Quantity, px, false)
 	if err != nil {
 		return nil, err
@@ -524,6 +536,10 @@ func (s *Service) reconcileExisting(ctx context.Context, req EntryRequest, clien
 	q, err := s.queryOrder(ctx, req.Symbol, clientID, 0)
 	if err != nil {
 		if binanceex.IsOrderDoesNotExist(err) {
+			if !s.unknownGraceElapsed(clientID) {
+				jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+				return nil, journalUnknownError(clientID, req.Symbol, err, jerr)
+			}
 			resolved, rerr := s.resolveUnknownIfAbsent(ctx, req.Symbol, clientID, false)
 			if rerr != nil {
 				jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
@@ -651,31 +667,21 @@ func (s *Service) intentCreatedAt(clientID string) time.Time {
 	return time.UnixMilli(ms)
 }
 
-func (s *Service) waitUnknownGrace(ctx context.Context, clientID string) error {
+func (s *Service) unknownGraceElapsed(clientID string) bool {
 	created := s.intentCreatedAt(clientID)
 	if created.IsZero() {
-		created = time.Now().Add(-config.UnknownNotFoundGrace)
+		return true
 	}
-	remain := config.UnknownNotFoundGrace - time.Since(created)
-	if remain <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(remain)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return time.Since(created) >= config.UnknownNotFoundGrace
 }
 
 // resolveUnknownIfAbsent transitions an UNKNOWN intent to NOT_FOUND only when
 // Binance confirms -2013 and open orders, recent fills, and position vs tracked
 // size all show the order never executed. Ambiguity keeps UNKNOWN.
+// While the grace window is still open, -2013 is not treated as absence.
 func (s *Service) resolveUnknownIfAbsent(ctx context.Context, symbol, clientID string, reduceOnly bool) (bool, error) {
-	if err := s.waitUnknownGrace(ctx, clientID); err != nil {
-		return false, err
+	if !s.unknownGraceElapsed(clientID) {
+		return false, nil
 	}
 	q, err := s.Client.GetOrder(ctx, symbol, clientID, 0)
 	if err == nil && q != nil {
@@ -1076,7 +1082,25 @@ func (s *Service) unresolvedCloseID(symbol string) (string, error) {
 }
 
 func (s *Service) reconcileCloseOrder(ctx context.Context, symbol, clientID string) (*binanceex.OrderResponse, error) {
-	q, err := s.queryOrder(ctx, symbol, clientID, 0)
+	q, err := s.Client.GetOrder(ctx, symbol, clientID, 0)
+	if err == nil {
+		return q, nil
+	}
+	if !binanceex.IsOrderDoesNotExist(err) {
+		q, err = s.queryOrder(ctx, symbol, clientID, 0)
+		if err == nil {
+			return q, nil
+		}
+		if !binanceex.IsOrderDoesNotExist(err) {
+			jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+			return nil, journalUnknownError(clientID, symbol, err, jerr)
+		}
+	}
+	if !s.unknownGraceElapsed(clientID) {
+		jerr := s.journalOutcome(clientID, StateUnknown, StateUnknown, 0, 0, 0, 0)
+		return nil, journalUnknownError(clientID, symbol, err, jerr)
+	}
+	q, err = s.queryOrder(ctx, symbol, clientID, 0)
 	if err == nil {
 		return q, nil
 	}

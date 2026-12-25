@@ -86,15 +86,7 @@ func TestPostgresIncompleteLiveCloseStaysReconcilingThenVerified(t *testing.T) {
 	if err := live.Execution.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
-	bt, err := signed.BookTicker(ctx, "BTCUSDT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
-	res, err := live.Execution.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002, LimitPrice: last})
-	if err != nil {
-		t.Fatalf("signed entry: %v", err)
-	}
+	res := placeDemoEntry(t, ctx, live.Execution, signed, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002})
 	liveID, err := live.Ledger.SaveOpenPosition(ctx, ledgerOpen("BTCUSDT"))
 	if err != nil {
 		t.Fatal(err)

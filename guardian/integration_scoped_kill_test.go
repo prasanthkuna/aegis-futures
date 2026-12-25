@@ -58,15 +58,11 @@ func TestScopedKillLeavesUnrelatedOrdersAndPositions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("place unrelated order: %v", err)
 	}
+	t.Cleanup(func() { _ = c.CancelOrder(context.Background(), "BTCUSDT", unrelated.OrderID) })
 
 	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
 	qty := microQty(t, c, last)
-	res, err := svc.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: qty, LimitPrice: last})
-	if err != nil {
-		_, _ = c.GetOrder(ctx, "BTCUSDT", unrelatedID, unrelated.OrderID)
-		_ = c.CancelOrder(ctx, "BTCUSDT", unrelated.OrderID)
-		t.Fatalf("aegis entry: %v", err)
-	}
+	res := placeDemoEntry(t, ctx, svc, c, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: qty, LimitPrice: last})
 	if res.FilledQty <= 0 {
 		_ = c.CancelOrder(ctx, "BTCUSDT", unrelated.OrderID)
 		t.Fatal("aegis entry did not fill")

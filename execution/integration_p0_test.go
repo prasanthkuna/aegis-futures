@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"encore.app/binanceex"
+	"encore.app/config"
 	"encore.app/ledger"
 	"encore.app/model"
 )
@@ -81,18 +82,7 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
-	bt, err := c.BookTicker(ctx, "BTCUSDT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
-	res, err := svc.PlaceEntry(ctx, EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002, LimitPrice: last})
-	if err != nil {
-		t.Fatalf("entry: %v", err)
-	}
-	if res.FilledQty <= 0 {
-		t.Fatal("entry did not fill")
-	}
+	res := placeDemoEntry(t, ctx, svc, c, EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002})
 
 	started := time.Now().UTC()
 	restoreHTTP := wrapTimeoutPOSTOrder(c)
@@ -110,11 +100,11 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	`, started.Add(-time.Second)).Scan(&first, &state); err != nil {
 		t.Fatalf("close timeout persisted no flatten client id: %v (flatten err=%v)", err, flatErr)
 	}
-	if state != StateUnknown && state != StatePending && state != StateFilled && state != StateNotFound && state != StateFailed {
-		t.Fatalf("close intent state=%s", state)
+	if state != StateUnknown {
+		t.Fatalf("close intent state=%s, want UNKNOWN while the first close is unresolved", state)
 	}
 
-	_ = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+	retryErr := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
 	var n int
 	if err := db.QueryRow(`
 		SELECT COUNT(DISTINCT client_order_id) FROM orders
@@ -124,8 +114,30 @@ func TestUnknownCloseDoesNotMintSecondCloseID(t *testing.T) {
 	}
 	var after string
 	_ = db.QueryRow(`SELECT intent_state FROM orders WHERE client_order_id=$1`, first).Scan(&after)
-	if (state == StateUnknown || after == StateUnknown) && n != 1 {
-		t.Fatalf("retry while close UNKNOWN minted extra flatten ids count=%d first=%s state=%s", n, first, after)
+	if n != 1 {
+		t.Fatalf("retry while close UNKNOWN minted extra flatten ids count=%d first=%s state=%s retryErr=%v", n, first, after, retryErr)
+	}
+	if after != StateUnknown {
+		t.Fatalf("retry while close UNKNOWN resolved first close to %s, want UNKNOWN retryErr=%v", after, retryErr)
+	}
+	if retryErr == nil || !IsUnknown(retryErr) {
+		t.Fatalf("retry while close UNKNOWN err=%v, want UNKNOWN", retryErr)
+	}
+
+	time.Sleep(config.UnknownNotFoundGrace + 300*time.Millisecond)
+	if err := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty); err != nil {
+		t.Fatalf("flatten after -2013 grace: %v", err)
+	}
+	_ = db.QueryRow(`SELECT intent_state FROM orders WHERE client_order_id=$1`, first).Scan(&after)
+	if after != StateNotFound && after != StateFilled {
+		t.Fatalf("first close after grace state=%s, want NOT_FOUND or FILLED", after)
+	}
+	liveQty, err := svc.waitExchangeFlat(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(liveQty) > 1e-8 {
+		t.Fatalf("position still open after post-grace flatten retry: exchange=%v first=%s state=%s", liveQty, first, after)
 	}
 }
 
@@ -143,15 +155,7 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
-	bt, err := c.BookTicker(ctx, "BTCUSDT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
-	res, err := svc.PlaceEntry(ctx, EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002, LimitPrice: last})
-	if err != nil {
-		t.Fatalf("entry: %v", err)
-	}
+	res := placeDemoEntry(t, ctx, svc, c, EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002})
 	stop := res.FilledPx * 0.985
 	slID, err := svc.PlaceStopMarket(ctx, "BTCUSDT", model.SideLong, res.FilledQty, stop)
 	if err != nil {
@@ -182,8 +186,20 @@ func TestCloseVerifiesExecutedQtyAndKeepsStopsUntilFlat(t *testing.T) {
 		}
 	}
 
-	if err := svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty); err != nil {
-		t.Fatalf("flatten: %v", err)
+	deadline := time.Now().Add(15 * time.Second)
+	var flattenErr error
+	for time.Now().Before(deadline) {
+		flattenErr = svc.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty)
+		if flattenErr == nil {
+			break
+		}
+		if !IsUnknown(flattenErr) {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if flattenErr != nil {
+		t.Fatalf("flatten: %v", flattenErr)
 	}
 	closeID := svc.LastCloseOrderID("BTCUSDT")
 	if closeID <= 0 {

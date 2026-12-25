@@ -185,15 +185,7 @@ func TestExactOrderIDReconcileAndIdempotentRestartCredit(t *testing.T) {
 	if err := live.Execution.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
-	bt, err := signed.BookTicker(ctx, "BTCUSDT")
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := (binanceex.ParseFloat(bt.BidPrice) + binanceex.ParseFloat(bt.AskPrice)) / 2
-	res, err := live.Execution.PlaceEntry(ctx, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002, LimitPrice: last})
-	if err != nil {
-		t.Fatalf("entry: %v", err)
-	}
+	res := placeDemoEntry(t, ctx, live.Execution, signed, execution.EntryRequest{Symbol: "BTCUSDT", Side: model.SideLong, Quantity: 0.002})
 	id, err := live.Ledger.SaveOpenPosition(ctx, ledger.OpenPosition{
 		Symbol: "BTCUSDT", Side: "LONG", Quantity: res.FilledQty, RemainingQty: res.FilledQty,
 		EntryPrice: res.FilledPx, Leverage: 5, Status: "open", Paper: false, RiskUSD: 5,
