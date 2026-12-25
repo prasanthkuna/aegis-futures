@@ -78,6 +78,12 @@ func TestPlaceEntryTimeoutIsUnknownAndDoesNotMintNewID(t *testing.T) {
 	if err := svc.EnsureReady(ctx, "BTCUSDT"); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.LoadExchangeFilters(ctx); err != nil {
+		t.Fatalf("pre-submission exchangeInfo: %v", err)
+	}
+	if _, err := c.SymbolFilters("BTCUSDT"); err != nil {
+		t.Fatal(err)
+	}
 	bt, err := c.BookTicker(ctx, "BTCUSDT")
 	if err != nil {
 		t.Fatal(err)

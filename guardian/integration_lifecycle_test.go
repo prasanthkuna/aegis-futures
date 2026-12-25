@@ -109,21 +109,21 @@ func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 		t.Fatal("missing protective order ids")
 	}
 
-	orders, err := c.OpenOrders(ctx, "BTCUSDT")
+	orders, err := c.OpenAlgoOrders(ctx, "BTCUSDT")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var sawSL, sawTP bool
 	for _, o := range orders {
-		if o.OrderID == slID && strings.EqualFold(o.Type, "STOP_MARKET") && o.ReduceOnly {
+		if o.AlgoID == slID && strings.EqualFold(o.EffectiveType(), "STOP_MARKET") && o.ReduceOnly {
 			sawSL = true
 		}
-		if o.OrderID == tpID && strings.EqualFold(o.Type, "TAKE_PROFIT_MARKET") && o.ReduceOnly {
+		if o.AlgoID == tpID && strings.EqualFold(o.EffectiveType(), "TAKE_PROFIT_MARKET") && o.ReduceOnly {
 			sawTP = true
 		}
 	}
 	if !sawSL || !sawTP {
-		t.Fatalf("openOrders missing SL/TP sl=%v tp=%v orders=%+v", sawSL, sawTP, orders)
+		t.Fatalf("openAlgoOrders missing SL/TP sl=%v tp=%v orders=%+v", sawSL, sawTP, orders)
 	}
 
 	pos := &InternalPosition{
@@ -154,6 +154,13 @@ func TestTestnetMicroLifecycleFillStopsGuardianKill(t *testing.T) {
 	}
 	if len(left) != 0 {
 		t.Fatalf("leftover orders: %+v", left)
+	}
+	leftAlgo, err := c.OpenAlgoOrders(ctx, "BTCUSDT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftAlgo) != 0 {
+		t.Fatalf("leftover algo orders: %+v", leftAlgo)
 	}
 	_ = config.HardMaxLeverage
 }

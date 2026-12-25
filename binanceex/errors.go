@@ -61,7 +61,17 @@ func IsOrderNotFound(err error) bool {
 		return false
 	}
 	s := err.Error()
-	return strings.Contains(s, "-2013") || strings.Contains(strings.ToLower(s), "order does not exist")
+	low := strings.ToLower(s)
+	return strings.Contains(s, "-2013") || strings.Contains(low, "order does not exist") || strings.Contains(low, "unknown order")
+}
+
+// IsCancelRejected reports Binance -2011 (cancel rejected / unknown order).
+func IsCancelRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "-2011") || strings.Contains(strings.ToLower(s), "unknown order sent")
 }
 
 // IsDefiniteReject reports a placement error where the exchange confirmed the
