@@ -88,6 +88,17 @@ async function main(){
     state.mode="paper";state.position=true;state.liquidation=false;
     await page.setViewportSize({width:390,height:844});await refresh();await page.getByRole("heading",{name:"Practice money",exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,"no horizontal scroll on mobile");
+    // Validate every navigation view at representative narrow phones, tablets and desktop.
+    for(const width of [320,360,390,414,768,1024,1440]){
+      await page.setViewportSize({width,height:844});
+      for(const view of ["Overview","Trade history","Safety alerts","Settings"]){
+        await page.getByRole("button",{name:view,exact:true}).click();
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${view} at ${width}px must not overflow horizontally`);
+      }
+    }
+    await page.getByRole("button",{name:"Overview",exact:true}).click();
+    await page.setViewportSize({width:390,height:844});
+    console.log("PASS: all four dashboard sections fit 320, 360, 390, 414, 768, 1024 and 1440px.");
     if(process.env.AEGIS_SCREENSHOT_DIR)await page.screenshot({path:join(process.env.AEGIS_SCREENSHOT_DIR,"mobile-practice.png"),fullPage:true});
     assert.deepEqual(errors,[]);
     console.log("PASS: anonymous and bad-token requests rejected; cumulative/week profit, 50% win rate, missing position, liquidation unavailable/available, unknown order, stale data, missing balance, real-mode controls, mobile layout.");
