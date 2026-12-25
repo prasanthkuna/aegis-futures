@@ -28,32 +28,36 @@ func New(client *binanceex.Client, exec *execution.Service) *Service {
 }
 
 type InternalPosition struct {
-	ID              int64
-	Symbol          string
-	Side            model.Side
-	Quantity        float64
-	RemainingQty    float64
-	EntryPrice      float64
-	StopPrice       float64
-	TakeProfitPrice float64
-	EntryTime       int64 // unix ms
-	HasStop         bool
-	StopOrderID     int64
-	TPOrderID       int64
-	Playbook        string
-	StrengthAtEntry int
-	Session         string
-	ExitPhase       string
-	PeakR           float64
-	PartialPct      float64
-	ATRAtEntry      float64
-	RiskUSD         float64
-	TargetRR        float64
-	MaxHoldHours    float64
-	Paper           bool
-	Status          string
-	Fees            float64
-	Unprotected     bool
+	ID                 int64
+	Symbol             string
+	Side               model.Side
+	Quantity           float64
+	RemainingQty       float64
+	EntryPrice         float64
+	StopPrice          float64
+	TakeProfitPrice    float64
+	EntryTime          int64 // unix ms
+	HasStop            bool
+	StopOrderID        int64
+	TPOrderID          int64
+	Playbook           string
+	StrengthAtEntry    int
+	Session            string
+	ExitPhase          string
+	PeakR              float64
+	PartialPct         float64
+	ATRAtEntry         float64
+	RiskUSD            float64
+	TargetRR           float64
+	MaxHoldHours       float64
+	Paper              bool
+	Status             string
+	Fees               float64
+	Unprotected        bool
+	EntryOrderID       int64
+	EntryClientOrderID string
+	CloseOrderID       int64
+	CloseClientOrderID string
 }
 
 func remaining(pos *InternalPosition) float64 {

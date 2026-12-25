@@ -32,3 +32,17 @@ func (j Journal) LookupUnresolved(symbol string) (string, error) {
 	}
 	return j.Store.LookupUnresolvedOrder(context.Background(), symbol)
 }
+
+func (j Journal) LookupUnresolvedClose(symbol string) (string, error) {
+	if j.Store == nil {
+		return "", errJournalUnavailable
+	}
+	return j.Store.LookupUnresolvedClose(context.Background(), symbol)
+}
+
+func (j Journal) LookupIntent(clientID string) (int64, float64, bool, error) {
+	if j.Store == nil {
+		return 0, 0, false, errJournalUnavailable
+	}
+	return j.Store.LookupIntent(context.Background(), clientID)
+}

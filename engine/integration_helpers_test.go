@@ -49,16 +49,16 @@ func openPG(t *testing.T) *sql.DB {
 
 func applyMigrations(t *testing.T, db *sql.DB) {
 	t.Helper()
-	root := filepath.Join("..", "aegis", "migrations")
-	for _, name := range []string{"1_schema.up.sql", "2_phase1.up.sql", "3_lock_live_profile.up.sql", "4_phase1_blockers.up.sql", "5_phase1_edge.up.sql"} {
-		body, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if _, err := db.Exec(string(body)); err != nil {
-			t.Fatalf("apply %s: %v", name, err)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := ledger.ApplyMigrations(ctx, db, filepath.Join("..", "aegis", "migrations")); err != nil {
+		t.Fatal(err)
 	}
+	conn, err := ledger.HoldAdvisoryLock(ctx, db, ledger.TestDBLockKey)
+	if err != nil {
+		t.Fatalf("test db lock: %v", err)
+	}
+	t.Cleanup(func() { ledger.ReleaseAdvisoryLock(conn, ledger.TestDBLockKey) })
 }
 
 func publicTestnet(t *testing.T) *binanceex.Client {

@@ -13,6 +13,19 @@ type SQL interface {
 	QueryRow(ctx context.Context, query string, args ...any) Row
 }
 
+// TxSQL is a transactional persistence surface used for atomic close accounting.
+type TxSQL interface {
+	Exec(ctx context.Context, query string, args ...any) error
+	QueryRow(ctx context.Context, query string, args ...any) Row
+	Commit() error
+	Rollback() error
+}
+
+// Beginner is implemented by SQL backends that can open a transaction.
+type Beginner interface {
+	Begin(ctx context.Context) (TxSQL, error)
+}
+
 type Rows interface {
 	Next() bool
 	Scan(dest ...any) error
@@ -51,3 +64,25 @@ func (s stdSQL) Query(ctx context.Context, query string, args ...any) (Rows, err
 func (s stdSQL) QueryRow(ctx context.Context, query string, args ...any) Row {
 	return s.db.QueryRowContext(ctx, query, args...)
 }
+
+type stdTx struct{ tx *sql.Tx }
+
+func (s stdSQL) Begin(ctx context.Context) (TxSQL, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return stdTx{tx: tx}, nil
+}
+
+func (t stdTx) Exec(ctx context.Context, query string, args ...any) error {
+	_, err := t.tx.ExecContext(ctx, query, args...)
+	return err
+}
+
+func (t stdTx) QueryRow(ctx context.Context, query string, args ...any) Row {
+	return t.tx.QueryRowContext(ctx, query, args...)
+}
+
+func (t stdTx) Commit() error   { return t.tx.Commit() }
+func (t stdTx) Rollback() error { return t.tx.Rollback() }

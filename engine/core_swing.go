@@ -288,6 +288,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		Playbook:  sig.Playbook, StrengthAtEntry: 100, Session: "CORE_1H",
 		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
 		TargetRR: spec.TargetRR, MaxHoldHours: float64(config.CoreSwingMaxHoldHrs),
+		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
 	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {

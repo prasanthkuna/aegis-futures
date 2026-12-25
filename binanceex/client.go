@@ -122,6 +122,7 @@ type UserTrade struct {
 	CommissionAsset string `json:"commissionAsset"`
 	RealizedPnl     string `json:"realizedPnl"`
 	Side            string `json:"side"`
+	Time            int64  `json:"time"`
 }
 
 func (c *Client) signedParams(params url.Values) url.Values {

@@ -108,6 +108,16 @@ func (rt *Runtime) SetState(ctx context.Context, next model.BotState, reason str
 func (rt *Runtime) Start(ctx context.Context) {
 	if err := rt.ReconcileStartup(ctx); err != nil {
 		log.Printf("startup reconcile: %v", err)
+		rt.Risk.SetStartupReady(false)
+		rt.Risk.Pause()
+		rt.SetState(ctx, model.StatePaused, "startup_reconcile_failed")
+		go rt.loop(ctx)
+		go rt.guardianLoop(ctx)
+		go rt.coinGlassLoop(ctx)
+		go rt.universeLoop(ctx)
+		go rt.unprotectedLoop(ctx)
+		go rt.reconcilingLoop(ctx)
+		return
 	}
 	snap := rt.Risk.Get()
 	switch {
@@ -523,6 +533,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		EntryTime: time.Now().UnixMilli(),
 		Playbook:  sig.Playbook, StrengthAtEntry: sig.Strength, Session: sig.Session,
 		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
+		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
 	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {
@@ -578,6 +589,8 @@ func (rt *Runtime) reconcilingLoop(ctx context.Context) {
 								ID: p.ID, Symbol: p.Symbol, Side: side, Quantity: p.Quantity, RemainingQty: p.RemainingQty,
 								EntryPrice: p.EntryPrice, EntryTime: p.OpenedAt.UnixMilli(), Playbook: p.Playbook,
 								Paper: p.Paper, RiskUSD: p.RiskUSD, Fees: p.Fees, Status: "reconciling",
+								EntryOrderID: p.EntryOrderID, CloseOrderID: p.CloseOrderID,
+								EntryClientOrderID: p.EntryClientOrderID, CloseClientOrderID: p.CloseClientOrderID,
 							}
 							if rt.RetryReconcile(ctx, cand) {
 								if cur := rt.OpenPosition(); cur != nil && cur.ID == cand.ID {

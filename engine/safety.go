@@ -38,6 +38,8 @@ func (rt *Runtime) persistPosition(ctx context.Context, pos *guardian.InternalPo
 		Leverage: config.Live.Get().MaxLeverage, StopPrice: pos.StopPrice, TakeProfitPrice: pos.TakeProfitPrice,
 		Status: status, HasStop: pos.HasStop, StopOrderID: pos.StopOrderID, TPOrderID: pos.TPOrderID,
 		Playbook: pos.Playbook, Paper: pos.Paper, RiskUSD: pos.RiskUSD, Fees: pos.Fees, Unprotected: pos.Unprotected,
+		EntryOrderID: pos.EntryOrderID, EntryClientOrderID: pos.EntryClientOrderID,
+		CloseOrderID: pos.CloseOrderID, CloseClientOrderID: pos.CloseClientOrderID,
 	})
 	if err != nil {
 		log.Printf("persist position: %v", err)
@@ -101,9 +103,18 @@ func (rt *Runtime) flattenUntilFlat(ctx context.Context, pos *guardian.InternalP
 		qty = pos.Quantity
 	}
 	err := rt.Execution.EmergencyFlatten(ctx, pos.Symbol, pos.Side, qty)
+	if cid := rt.Execution.LastCloseOrderID(pos.Symbol); cid > 0 {
+		pos.CloseOrderID = cid
+		pos.CloseClientOrderID = rt.Execution.LastCloseClientOrderID(pos.Symbol)
+	}
 	if err == nil {
-		pos.RemainingQty = 0
-		return nil
+		left := rt.Execution.OwnedQty(pos.Symbol)
+		pos.RemainingQty = left
+		if left <= 1e-12 {
+			pos.RemainingQty = 0
+			return nil
+		}
+		return fmt.Errorf("flatten incomplete: remaining %.8f", left)
 	}
 	live, qerr := rt.exchangeQty(ctx, pos.Symbol)
 	if qerr == nil && math.Abs(live) < 1e-12 {
@@ -156,8 +167,13 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	if !pos.Paper && rt.Execution != nil && rt.Execution.Client != nil {
 		var fill execution.CloseFill
 		var recErr error
+		closeOID := pos.CloseOrderID
+		if closeOID <= 0 {
+			closeOID = rt.Execution.LastCloseOrderID(pos.Symbol)
+			pos.CloseOrderID = closeOID
+		}
 		for attempt := 0; attempt < 5; attempt++ {
-			fill, recErr = rt.Execution.ReconcileClose(ctx, pos.Symbol, pos.Side, pos.EntryTime)
+			fill, recErr = rt.Execution.ReconcileCloseByOrders(ctx, pos.Symbol, pos.Side, pos.EntryOrderID, closeOID, pos.EntryTime, time.Now().UnixMilli())
 			if recErr == nil && fill.ExitPrice > 0 {
 				break
 			}
@@ -172,6 +188,9 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 			fees = fill.Fees
 			pos.Fees = 0
 			funding = fill.Funding
+			if fill.CloseOrderID > 0 {
+				pos.CloseOrderID = fill.CloseOrderID
+			}
 			if fill.Realized != 0 {
 				gross = fill.Realized
 			} else if pos.Side == model.SideLong {
@@ -213,32 +232,34 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	if pos.Paper {
 		mode = "paper"
 	}
+	credited := true
 	if rt.Ledger != nil {
-		if err := rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+		trade := ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: mode, ReconciliationStatus: "verified",
-		}); err != nil {
+			PositionID: pos.ID, EntryOrderID: pos.EntryOrderID, CloseOrderID: pos.CloseOrderID,
+		}
+		var err error
+		if pos.ID > 0 {
+			credited, err = rt.Ledger.PersistVerifiedClose(ctx, pos.ID, trade, exitPx, net, totalFees, funding, reason)
+		} else {
+			err = rt.Ledger.InsertClosedTrade(ctx, trade)
+		}
+		if err != nil {
 			log.Printf("persist verified close %s: %v", pos.Symbol, err)
 			if !pos.Paper {
 				rt.markReconciling(ctx, pos, exitPx, net, reason)
 			}
 			return
 		}
-		if pos.ID > 0 {
-			if err := rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason); err != nil {
-				log.Printf("close verified position %s: %v", pos.Symbol, err)
-				if !pos.Paper {
-					rt.markReconciling(ctx, pos, exitPx, net, reason)
-				}
-				return
-			}
-		}
 	}
-	rt.Risk.RecordClosePnL(net)
+	if credited {
+		rt.Risk.RecordClosePnL(net)
+	}
 	rt.persistControl(ctx)
 }
 
@@ -272,9 +293,17 @@ func (rt *Runtime) RetryReconcile(ctx context.Context, pos *guardian.InternalPos
 	if pos == nil || pos.Paper || rt.Execution == nil {
 		return false
 	}
-	fill, err := rt.Execution.ReconcileClose(ctx, pos.Symbol, pos.Side, pos.EntryTime)
+	closeOID := pos.CloseOrderID
+	if closeOID <= 0 && rt.Execution != nil {
+		closeOID = rt.Execution.LastCloseOrderID(pos.Symbol)
+		pos.CloseOrderID = closeOID
+	}
+	fill, err := rt.Execution.ReconcileCloseByOrders(ctx, pos.Symbol, pos.Side, pos.EntryOrderID, closeOID, pos.EntryTime, time.Now().UnixMilli())
 	if err != nil || fill.ExitPrice <= 0 {
 		return false
+	}
+	if fill.CloseOrderID > 0 {
+		pos.CloseOrderID = fill.CloseOrderID
 	}
 	qty := pos.Quantity
 	if fill.Quantity > 0 {
@@ -298,26 +327,31 @@ func (rt *Runtime) RetryReconcile(ctx context.Context, pos *guardian.InternalPos
 		rMult = net / pos.RiskUSD
 	}
 	reason := pos.Status
+	credited := true
 	if rt.Ledger != nil {
-		if err := rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+		trade := ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: time.UnixMilli(pos.EntryTime).UTC(), ExitTime: time.Now().UTC(),
 			EntryPrice: pos.EntryPrice, ExitPrice: exitPx, Quantity: qty,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: gross, Fees: totalFees, Funding: funding,
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: "live", ReconciliationStatus: "verified",
-		}); err != nil {
-			log.Printf("persist verified retry %s: %v", pos.Symbol, err)
+			PositionID: pos.ID, EntryOrderID: pos.EntryOrderID, CloseOrderID: pos.CloseOrderID,
+		}
+		var perr error
+		if pos.ID > 0 {
+			credited, perr = rt.Ledger.PersistVerifiedClose(ctx, pos.ID, trade, exitPx, net, totalFees, funding, reason)
+		} else {
+			perr = rt.Ledger.InsertClosedTrade(ctx, trade)
+		}
+		if perr != nil {
+			log.Printf("persist verified retry %s: %v", pos.Symbol, perr)
 			return false
 		}
-		if pos.ID > 0 {
-			if err := rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", exitPx, net, totalFees, funding, reason); err != nil {
-				log.Printf("close verified retry %s: %v", pos.Symbol, err)
-				return false
-			}
-		}
 	}
-	rt.Risk.RecordClosePnL(net)
+	if credited {
+		rt.Risk.RecordClosePnL(net)
+	}
 	rt.persistControl(ctx)
 	return true
 }
@@ -326,20 +360,31 @@ func (rt *Runtime) persistPaperClose(ctx context.Context, pos *guardian.Internal
 	if pos == nil {
 		return
 	}
+	credited := true
 	if rt.Ledger != nil {
-		_ = rt.Ledger.InsertClosedTrade(ctx, ledger.ClosedTrade{
+		trade := ledger.ClosedTrade{
 			Symbol: pos.Symbol, Side: string(pos.Side),
 			EntryTime: t.EntryTime, ExitTime: t.ExitTime,
 			EntryPrice: t.EntryPrice, ExitPrice: t.ExitPrice, Quantity: t.Quantity,
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: t.GrossPnL, Fees: t.Fees,
 			NetPnL: t.NetPnL, RMultiple: t.RMultiple, ExitReason: t.ExitReason, Playbook: t.Playbook,
-			Session: t.Session, Mode: "paper",
-		})
+			Session: t.Session, Mode: "paper", PositionID: pos.ID,
+		}
 		if pos.ID > 0 {
-			_ = rt.Ledger.ClosePositionDetailed(ctx, pos.ID, "closed", t.ExitPrice, t.NetPnL, t.Fees, 0, t.ExitReason)
+			var err error
+			credited, err = rt.Ledger.PersistVerifiedClose(ctx, pos.ID, trade, t.ExitPrice, t.NetPnL, t.Fees, 0, t.ExitReason)
+			if err != nil {
+				log.Printf("persist paper close %s: %v", pos.Symbol, err)
+				return
+			}
+		} else if err := rt.Ledger.InsertClosedTrade(ctx, trade); err != nil {
+			log.Printf("persist paper close %s: %v", pos.Symbol, err)
+			return
 		}
 	}
-	rt.Risk.RecordClosePnL(t.NetPnL)
+	if credited {
+		rt.Risk.RecordClosePnL(t.NetPnL)
+	}
 	rt.persistControl(ctx)
 }
 
@@ -446,7 +491,10 @@ func (rt *Runtime) sizedQty(ctx context.Context, entry, stop float64, riskUSD fl
 	if !config.IsPaperMode() && rt.Execution != nil {
 		avail, err := rt.Execution.AvailableCapital(ctx, cfg.ActiveCapitalUSD)
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("available balance unavailable: %w", err)
+		}
+		if avail <= 0 {
+			return 0, fmt.Errorf("available balance is 0")
 		}
 		capital = avail
 	}
@@ -461,12 +509,19 @@ func (rt *Runtime) sizedQty(ctx context.Context, entry, stop float64, riskUSD fl
 func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 	rt.Risk.SetStartupReady(false)
 	if rt.Ledger != nil {
-		if snap, err := rt.Ledger.LoadControl(ctx); err == nil {
-			rt.Risk.Load(snap)
-			rt.Risk.ResetDailyIfNeeded(time.Now().UTC())
+		snap, err := rt.Ledger.LoadControl(ctx)
+		if err != nil {
+			return fmt.Errorf("startup control-state read failed: %w", err)
 		}
+		rt.Risk.Load(snap)
+		rt.Risk.SetStartupReady(false)
+		rt.Risk.ResetDailyIfNeeded(time.Now().UTC())
 		paper := config.IsPaperMode()
-		if p, err := rt.Ledger.LoadOpenPositionForMode(ctx, paper); err == nil && p != nil {
+		p, err := rt.Ledger.LoadOpenPositionForMode(ctx, paper)
+		if err != nil {
+			return fmt.Errorf("startup position read failed: %w", err)
+		}
+		if p != nil {
 			side := model.SideLong
 			if p.Side == string(model.SideShort) {
 				side = model.SideShort
@@ -477,7 +532,8 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 				HasStop: p.HasStop, StopOrderID: p.StopOrderID, TPOrderID: p.TPOrderID,
 				EntryTime: p.OpenedAt.UnixMilli(), Playbook: p.Playbook, Paper: p.Paper,
 				RiskUSD: p.RiskUSD, Fees: p.Fees, Status: p.Status, Unprotected: p.Unprotected,
-				ExitPhase: "PROTECTED",
+				ExitPhase: "PROTECTED", EntryOrderID: p.EntryOrderID, EntryClientOrderID: p.EntryClientOrderID,
+				CloseOrderID: p.CloseOrderID, CloseClientOrderID: p.CloseClientOrderID,
 			})
 			if !paper && rt.Execution != nil && p.Status != "reconciling" {
 				qty := p.RemainingQty
@@ -490,24 +546,33 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 				rt.Risk.Pause()
 			}
 		}
+		unresolved, uerr := rt.Ledger.ListUnresolvedOrders(ctx)
+		if uerr != nil {
+			return fmt.Errorf("startup order-journal read failed: %w", uerr)
+		}
+		if len(unresolved) > 0 {
+			rt.Risk.Pause()
+		}
 		if paper && rt.paper != nil {
-			if closed, err := rt.Ledger.LoadClosedTrades(ctx, "paper"); err == nil {
-				loaded := make([]PaperTrade, 0, len(closed))
-				for i, t := range closed {
-					side := model.SideLong
-					if t.Side == string(model.SideShort) {
-						side = model.SideShort
-					}
-					loaded = append(loaded, PaperTrade{
-						ID: int64(i + 1), Symbol: t.Symbol, Side: side,
-						EntryTime: t.EntryTime, ExitTime: t.ExitTime,
-						EntryPrice: t.EntryPrice, ExitPrice: t.ExitPrice, Quantity: t.Quantity,
-						GrossPnL: t.GrossPnL, Fees: t.Fees, NetPnL: t.NetPnL, RMultiple: t.RMultiple,
-						ExitReason: t.ExitReason, Playbook: t.Playbook, Session: t.Session,
-					})
-				}
-				rt.paper.LoadClosed(loaded)
+			closed, err := rt.Ledger.LoadClosedTrades(ctx, "paper")
+			if err != nil {
+				return fmt.Errorf("startup paper trade read failed: %w", err)
 			}
+			loaded := make([]PaperTrade, 0, len(closed))
+			for i, t := range closed {
+				side := model.SideLong
+				if t.Side == string(model.SideShort) {
+					side = model.SideShort
+				}
+				loaded = append(loaded, PaperTrade{
+					ID: int64(i + 1), Symbol: t.Symbol, Side: side,
+					EntryTime: t.EntryTime, ExitTime: t.ExitTime,
+					EntryPrice: t.EntryPrice, ExitPrice: t.ExitPrice, Quantity: t.Quantity,
+					GrossPnL: t.GrossPnL, Fees: t.Fees, NetPnL: t.NetPnL, RMultiple: t.RMultiple,
+					ExitReason: t.ExitReason, Playbook: t.Playbook, Session: t.Session,
+				})
+			}
+			rt.paper.LoadClosed(loaded)
 		}
 	}
 

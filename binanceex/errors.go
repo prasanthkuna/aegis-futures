@@ -55,6 +55,17 @@ func IsNoNeedMarginChange(err error) bool {
 	return strings.Contains(s, "-4046") || strings.Contains(strings.ToLower(s), "no need to change margin type")
 }
 
+// IsOrderDoesNotExist reports an explicit Binance -2013 "Order does not exist".
+// Generic "unknown order" / -2011 cancel rejects are not treated as proof of absence.
+func IsOrderDoesNotExist(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	low := strings.ToLower(s)
+	return strings.Contains(s, "-2013") || strings.Contains(low, "order does not exist")
+}
+
 // IsOrderNotFound reports Binance -2013 (order does not exist).
 func IsOrderNotFound(err error) bool {
 	if err == nil {

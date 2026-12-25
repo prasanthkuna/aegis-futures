@@ -72,7 +72,20 @@ func TestPostgresIncompleteLiveCloseStaysReconcilingThenVerified(t *testing.T) {
 	if err := signed.LoadExchangeFilters(ctx); err != nil {
 		t.Fatal(err)
 	}
+	lockCtx, lockCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer lockCancel()
+	demoConn, lerr := ledger.HoldAdvisoryLock(lockCtx, db, ledger.DemoAccountLockKey)
+	if lerr != nil {
+		t.Fatalf("demo account lock: %v", lerr)
+	}
+	t.Cleanup(func() { ledger.ReleaseAdvisoryLock(demoConn, ledger.DemoAccountLockKey) })
 	live := newLiveRuntime(t, db, signed, signed)
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_ = live.Execution.FlattenOwned(cctx)
+		_ = live.Execution.CancelOwnedOrders(cctx, "BTCUSDT")
+	})
 	_, _ = db.Exec(`UPDATE positions SET status='closed', closed_at=NOW() WHERE status IN ('open','unprotected','flattening','reconciling')`)
 	_ = live.Execution.FlattenOwned(ctx)
 	if err := live.Execution.EnsureReady(ctx, "BTCUSDT"); err != nil {
@@ -95,9 +108,15 @@ func TestPostgresIncompleteLiveCloseStaysReconcilingThenVerified(t *testing.T) {
 		ID: liveID, Symbol: "BTCUSDT", Side: model.SideLong, Quantity: res.FilledQty, RemainingQty: res.FilledQty,
 		EntryPrice: res.FilledPx, EntryTime: time.Now().Add(-time.Second).UnixMilli(),
 		Playbook: "reconcile_live", RiskUSD: 5, Status: "open", Fees: res.Fees,
+		EntryOrderID: res.OrderID, EntryClientOrderID: res.ClientOrderID,
 	}
 	if err := live.Execution.EmergencyFlatten(ctx, "BTCUSDT", model.SideLong, res.FilledQty); err != nil {
 		t.Fatalf("flatten: %v", err)
+	}
+	livePos.CloseOrderID = live.Execution.LastCloseOrderID("BTCUSDT")
+	livePos.CloseClientOrderID = live.Execution.LastCloseClientOrderID("BTCUSDT")
+	if livePos.CloseOrderID <= 0 {
+		t.Fatal("flatten did not record close order id")
 	}
 
 	deadline := time.Now().Add(20 * time.Second)

@@ -35,6 +35,10 @@ type OpenPosition struct {
 	RiskUSD              float64
 	Fees                 float64
 	Unprotected          bool
+	EntryOrderID         int64
+	EntryClientOrderID   string
+	CloseOrderID         int64
+	CloseClientOrderID   string
 	OpenedAt             time.Time
 	ExitPrice            float64
 	RealizedPnL          float64
@@ -66,6 +70,9 @@ type ClosedTrade struct {
 	Mode                 string
 	Funding              float64
 	ReconciliationStatus string
+	PositionID           int64
+	EntryOrderID         int64
+	CloseOrderID         int64
 }
 
 func (s *Store) InsertRiskEvent(ctx context.Context, severity, typ, symbol, message, action string) error {
@@ -210,22 +217,26 @@ func (s *Store) SaveOpenPosition(ctx context.Context, p OpenPosition) (int64, er
 			UPDATE positions SET
 				quantity=$2, remaining_qty=$3, entry_price=$4, leverage=$5, stop_price=$6,
 				take_profit_price=$7, status=$8, has_stop=$9, stop_order_id=$10, tp_order_id=$11,
-				playbook=$12, paper=$13, risk_usd=$14, fees=$15, unprotected=$16
+				playbook=$12, paper=$13, risk_usd=$14, fees=$15, unprotected=$16,
+				entry_order_id=$17, entry_client_order_id=$18, close_order_id=$19, close_client_order_id=$20
 			WHERE id=$1
 		`, p.ID, p.Quantity, p.RemainingQty, p.EntryPrice, p.Leverage, p.StopPrice,
 			p.TakeProfitPrice, status, p.HasStop, p.StopOrderID, p.TPOrderID,
-			p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected)
+			p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected,
+			p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID)
 		return p.ID, err
 	}
 	var id int64
 	err := s.db.QueryRow(ctx, `
 		INSERT INTO positions (
 			symbol, side, quantity, remaining_qty, entry_price, leverage, stop_price, take_profit_price,
-			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected,
+			entry_order_id, entry_client_order_id, close_order_id, close_client_order_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 		RETURNING id
 	`, p.Symbol, p.Side, p.Quantity, p.RemainingQty, p.EntryPrice, p.Leverage, p.StopPrice, p.TakeProfitPrice,
-		status, p.HasStop, p.StopOrderID, p.TPOrderID, p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected).Scan(&id)
+		status, p.HasStop, p.StopOrderID, p.TPOrderID, p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected,
+		p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID).Scan(&id)
 	return id, err
 }
 
@@ -243,11 +254,12 @@ func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPositio
 	}
 	var p OpenPosition
 	var rem sql.NullFloat64
-	var stopID, tpID sql.NullInt64
-	var playbook sql.NullString
+	var stopID, tpID, entryOID, closeOID sql.NullInt64
+	var playbook, entryCID, closeCID sql.NullString
 	query := `
 		SELECT id, symbol, side, quantity, remaining_qty, entry_price, leverage, stop_price, take_profit_price,
-			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected, opened_at
+			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected, opened_at,
+			entry_order_id, entry_client_order_id, close_order_id, close_client_order_id
 		FROM positions
 		WHERE status IN ('open', 'unprotected', 'flattening', 'reconciling')`
 	args := []any{}
@@ -257,7 +269,8 @@ func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPositio
 	}
 	query += ` ORDER BY opened_at DESC LIMIT 1`
 	err := s.db.QueryRow(ctx, query, args...).Scan(&p.ID, &p.Symbol, &p.Side, &p.Quantity, &rem, &p.EntryPrice, &p.Leverage, &p.StopPrice, &p.TakeProfitPrice,
-		&p.Status, &p.HasStop, &stopID, &tpID, &playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt)
+		&p.Status, &p.HasStop, &stopID, &tpID, &playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt,
+		&entryOID, &entryCID, &closeOID, &closeCID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -277,6 +290,18 @@ func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPositio
 	}
 	if playbook.Valid {
 		p.Playbook = playbook.String
+	}
+	if entryOID.Valid {
+		p.EntryOrderID = entryOID.Int64
+	}
+	if closeOID.Valid {
+		p.CloseOrderID = closeOID.Int64
+	}
+	if entryCID.Valid {
+		p.EntryClientOrderID = entryCID.String
+	}
+	if closeCID.Valid {
+		p.CloseClientOrderID = closeCID.String
 	}
 	return &p, nil
 }
@@ -326,7 +351,7 @@ func (s *Store) LoadReconcilingPositions(ctx context.Context) ([]OpenPosition, e
 		SELECT id, symbol, side, quantity, remaining_qty, entry_price, leverage, stop_price, take_profit_price,
 			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected, opened_at,
 			COALESCE(reconciliation_status,''), COALESCE(provisional_exit_price,0), COALESCE(provisional_pnl,0),
-			COALESCE(exit_reason,'')
+			COALESCE(exit_reason,''), entry_order_id, entry_client_order_id, close_order_id, close_client_order_id
 		FROM positions
 		WHERE status = 'reconciling' OR reconciliation_status = 'reconciling'
 		ORDER BY opened_at ASC
@@ -339,11 +364,12 @@ func (s *Store) LoadReconcilingPositions(ctx context.Context) ([]OpenPosition, e
 	for rows.Next() {
 		var p OpenPosition
 		var rem sql.NullFloat64
-		var stopID, tpID sql.NullInt64
-		var playbook sql.NullString
+		var stopID, tpID, entryOID, closeOID sql.NullInt64
+		var playbook, entryCID, closeCID sql.NullString
 		if err := rows.Scan(&p.ID, &p.Symbol, &p.Side, &p.Quantity, &rem, &p.EntryPrice, &p.Leverage, &p.StopPrice, &p.TakeProfitPrice,
 			&p.Status, &p.HasStop, &stopID, &tpID, &playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt,
-			&p.ReconciliationStatus, &p.ProvisionalExitPrice, &p.ProvisionalPnL, &p.ExitReason); err != nil {
+			&p.ReconciliationStatus, &p.ProvisionalExitPrice, &p.ProvisionalPnL, &p.ExitReason,
+			&entryOID, &entryCID, &closeOID, &closeCID); err != nil {
 			return nil, err
 		}
 		if rem.Valid {
@@ -357,6 +383,18 @@ func (s *Store) LoadReconcilingPositions(ctx context.Context) ([]OpenPosition, e
 		}
 		if playbook.Valid {
 			p.Playbook = playbook.String
+		}
+		if entryOID.Valid {
+			p.EntryOrderID = entryOID.Int64
+		}
+		if closeOID.Valid {
+			p.CloseOrderID = closeOID.Int64
+		}
+		if entryCID.Valid {
+			p.EntryClientOrderID = entryCID.String
+		}
+		if closeCID.Valid {
+			p.CloseClientOrderID = closeCID.String
 		}
 		out = append(out, p)
 	}
@@ -403,6 +441,69 @@ func (s *Store) LookupUnresolvedOrder(ctx context.Context, symbol string) (strin
 		return "", nil
 	}
 	return clientID, err
+}
+
+func (s *Store) LookupUnresolvedClose(ctx context.Context, symbol string) (string, error) {
+	if s == nil || s.db == nil {
+		return "", sql.ErrConnDone
+	}
+	var clientID string
+	err := s.db.QueryRow(ctx, `
+		SELECT client_order_id FROM orders
+		WHERE symbol=$1 AND reduce_only=true AND intent_state IN ('PENDING', 'UNKNOWN')
+		ORDER BY created_at DESC LIMIT 1
+	`, symbol).Scan(&clientID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return clientID, err
+}
+
+func (s *Store) LookupIntent(ctx context.Context, clientID string) (createdAtUnixMs int64, qty float64, reduceOnly bool, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, false, sql.ErrConnDone
+	}
+	var created time.Time
+	err = s.db.QueryRow(ctx, `
+		SELECT created_at, quantity, reduce_only FROM orders WHERE client_order_id=$1
+		ORDER BY id DESC LIMIT 1
+	`, clientID).Scan(&created, &qty, &reduceOnly)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return created.UnixMilli(), qty, reduceOnly, nil
+}
+
+type UnresolvedOrder struct {
+	Symbol        string
+	ClientOrderID string
+	IntentState   string
+	ReduceOnly    bool
+}
+
+func (s *Store) ListUnresolvedOrders(ctx context.Context) ([]UnresolvedOrder, error) {
+	if s == nil || s.db == nil {
+		return nil, sql.ErrConnDone
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT symbol, client_order_id, intent_state, reduce_only
+		FROM orders
+		WHERE intent_state IN ('PENDING', 'UNKNOWN')
+		ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnresolvedOrder
+	for rows.Next() {
+		var o UnresolvedOrder
+		if err := rows.Scan(&o.Symbol, &o.ClientOrderID, &o.IntentState, &o.ReduceOnly); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) LoadClosedTrades(ctx context.Context, mode string) ([]ClosedTrade, error) {
@@ -461,10 +562,12 @@ func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 	if err := s.db.Exec(ctx, `
 		INSERT INTO trades (
 			mode, symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
-			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session, reconciliation_status
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session, reconciliation_status,
+			position_id, entry_order_id, close_order_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
 	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
-		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, status); err != nil {
+		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, status,
+		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID)); err != nil {
 		return err
 	}
 	if status != "verified" && status != "VERIFIED" {
@@ -475,4 +578,114 @@ func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source)
 		VALUES ($1,$2,$3,$4,$5,$6)
 	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source)
+}
+
+func nullIfZero(v int64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+// PersistVerifiedClose atomically inserts the verified trade, credits pnl_ledger,
+// and closes the position. credited is false when this position was already closed
+// and verified, so callers must not RecordClosePnL again.
+func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t ClosedTrade, exitPx, realized, fees, funding float64, reason string) (credited bool, err error) {
+	if s == nil || s.db == nil {
+		return false, sql.ErrConnDone
+	}
+	beginner, ok := s.db.(Beginner)
+	if !ok {
+		return false, sql.ErrTxDone
+	}
+	tx, err := beginner.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if t.Mode == "" {
+		t.Mode = "live"
+	}
+	if t.ReconciliationStatus == "" {
+		t.ReconciliationStatus = "verified"
+	}
+	t.PositionID = positionID
+
+	var status, recon string
+	if positionID > 0 {
+		scanErr := tx.QueryRow(ctx, `
+			SELECT status, COALESCE(reconciliation_status,'') FROM positions WHERE id=$1 FOR UPDATE
+		`, positionID).Scan(&status, &recon)
+		if scanErr == sql.ErrNoRows {
+			err = scanErr
+			return false, err
+		}
+		if scanErr != nil {
+			err = scanErr
+			return false, err
+		}
+		if status == "closed" && (recon == "verified" || recon == "VERIFIED" || recon == "") {
+			if cerr := tx.Commit(); cerr != nil {
+				err = cerr
+				return false, err
+			}
+			return false, nil
+		}
+	}
+
+	var insertedID int64
+	insertErr := tx.QueryRow(ctx, `
+		INSERT INTO trades (
+			mode, symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
+			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session, reconciliation_status,
+			position_id, entry_order_id, close_order_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+		ON CONFLICT (position_id) WHERE position_id IS NOT NULL DO NOTHING
+		RETURNING id
+	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
+		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, t.ReconciliationStatus,
+		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID)).Scan(&insertedID)
+	already := insertErr == sql.ErrNoRows
+	if insertErr != nil && !already {
+		err = insertErr
+		return false, err
+	}
+
+	if positionID > 0 {
+		if err = tx.Exec(ctx, `
+			UPDATE positions SET
+				status='closed', closed_at=NOW(), remaining_qty=0,
+				exit_price=$2, realized_pnl=$3, exit_fees=$4, exit_reason=$5, funding=$6,
+				fees=COALESCE(fees,0)+$4, reconciliation_status='verified',
+				close_order_id=COALESCE($7, close_order_id)
+			WHERE id=$1 AND status IN ('open','unprotected','flattening','reconciling')
+		`, positionID, exitPx, realized, fees, reason, funding, nullIfZero(t.CloseOrderID)); err != nil {
+			return false, err
+		}
+	}
+
+	if already {
+		if cerr := tx.Commit(); cerr != nil {
+			err = cerr
+			return false, err
+		}
+		return false, nil
+	}
+
+	source := t.Mode + "_close"
+	if err = tx.Exec(ctx, `
+		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source, trade_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source, insertedID); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
