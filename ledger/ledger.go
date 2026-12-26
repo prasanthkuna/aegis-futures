@@ -3,6 +3,8 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
 	"time"
 
 	"encore.app/risk"
@@ -271,7 +273,7 @@ func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPositio
 	err := s.db.QueryRow(ctx, query, args...).Scan(&p.ID, &p.Symbol, &p.Side, &p.Quantity, &rem, &p.EntryPrice, &p.Leverage, &p.StopPrice, &p.TakeProfitPrice,
 		&p.Status, &p.HasStop, &stopID, &tpID, &playbook, &p.Paper, &p.RiskUSD, &p.Fees, &p.Unprotected, &p.OpenedAt,
 		&entryOID, &entryCID, &closeOID, &closeCID)
-	if err == sql.ErrNoRows {
+	if isNoRows(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -424,7 +426,7 @@ func (s *Store) UpdateOrderOutcome(ctx context.Context, clientID, status, intent
 		WHERE client_order_id=$1
 		RETURNING client_order_id
 	`, clientID, status, intentState, exchangeID, avgPx, filledQty, fees).Scan(&updated)
-	if err == sql.ErrNoRows {
+	if isNoRows(err) {
 		return sql.ErrNoRows
 	}
 	return err
@@ -440,7 +442,7 @@ func (s *Store) LookupUnresolvedOrder(ctx context.Context, symbol string) (strin
 		WHERE symbol=$1 AND reduce_only=false AND intent_state IN ('PENDING', 'UNKNOWN')
 		ORDER BY created_at DESC LIMIT 1
 	`, symbol).Scan(&clientID)
-	if err == sql.ErrNoRows {
+	if isNoRows(err) {
 		return "", nil
 	}
 	return clientID, err
@@ -456,7 +458,7 @@ func (s *Store) LookupUnresolvedClose(ctx context.Context, symbol string) (strin
 		WHERE symbol=$1 AND reduce_only=true AND intent_state IN ('PENDING', 'UNKNOWN')
 		ORDER BY created_at DESC LIMIT 1
 	`, symbol).Scan(&clientID)
-	if err == sql.ErrNoRows {
+	if isNoRows(err) {
 		return "", nil
 	}
 	return clientID, err
@@ -641,7 +643,7 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 		scanErr := tx.QueryRow(ctx, `
 			SELECT status, COALESCE(reconciliation_status,'') FROM positions WHERE id=$1 FOR UPDATE
 		`, positionID).Scan(&status, &recon)
-		if scanErr == sql.ErrNoRows {
+		if isNoRows(scanErr) {
 			err = scanErr
 			return false, err
 		}
@@ -670,7 +672,7 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
 		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, t.ReconciliationStatus,
 		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID)).Scan(&insertedID)
-	already := insertErr == sql.ErrNoRows
+	already := isNoRows(insertErr)
 	if insertErr != nil && !already {
 		err = insertErr
 		return false, err
@@ -708,4 +710,14 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 		return false, err
 	}
 	return true, nil
+}
+
+// isNoRows reports an empty QueryRow result. database/sql returns sql.ErrNoRows,
+// but Encore's sqldb wraps it as a not_found error ("not_found: sql: no rows in
+// result set"), so a plain == comparison misses it on Encore Cloud.
+func isNoRows(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows in result set")
 }
