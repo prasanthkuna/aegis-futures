@@ -281,6 +281,11 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				if res.Details == "missing_exchange_stop" && posCopy != nil && posCopy.HasStop && posCopy.EntryTime > 0 && time.Since(time.UnixMilli(posCopy.EntryTime)) < 5*time.Second {
 					continue
 				}
+				if posCopy == nil && res.Action == "emergency_close" && rt.Ledger != nil {
+					if dbPos, err := rt.Ledger.LoadOpenPositionForMode(ctx, false); err == nil && dbPos != nil && (res.Symbol == "" || dbPos.Symbol == res.Symbol) {
+						continue
+					}
+				}
 				sym := res.Symbol
 				if pos != nil {
 					sym = pos.Symbol
@@ -581,6 +586,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
+	rt.persistPosition(ctx, pos)
 	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {
 		return err
 	}

@@ -293,6 +293,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
+	rt.persistPosition(ctx, pos)
 	if err := rt.placeProtective(ctx, pos, entry, stop, tp); err != nil {
 		return err
 	}

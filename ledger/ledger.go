@@ -263,7 +263,7 @@ func (s *Store) loadOpenPosition(ctx context.Context, paper *bool) (*OpenPositio
 			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected, opened_at,
 			entry_order_id, entry_client_order_id, close_order_id, close_client_order_id
 		FROM positions
-		WHERE status IN ('open', 'unprotected', 'flattening', 'reconciling')`
+		WHERE status IN ('open', 'stop_placing', 'unprotected', 'flattening', 'reconciling')`
 	args := []any{}
 	if paper != nil {
 		query += ` AND paper = $1`
