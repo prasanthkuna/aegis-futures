@@ -262,6 +262,8 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		return fmt.Errorf("blocked: %s", reason)
 	}
 
+	doneEntry := rt.beginEntryLifecycle()
+	defer doneEntry()
 	rt.SetState(ctx, model.StateEntryPending, sig.Symbol)
 	result, err := rt.Execution.PlacePostOnlyEntry(ctx, execution.EntryRequest{
 		Symbol: sig.Symbol, Side: side, Quantity: qty, LimitPrice: entry,
@@ -286,7 +288,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		EntryPrice: result.FilledPx, StopPrice: stop, TakeProfitPrice: tp,
 		EntryTime: time.Now().UnixMilli(),
 		Playbook:  sig.Playbook, StrengthAtEntry: 100, Session: "CORE_1H",
-		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
+		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "stop_placing",
 		TargetRR: spec.TargetRR, MaxHoldHours: float64(config.CoreSwingMaxHoldHrs),
 		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}

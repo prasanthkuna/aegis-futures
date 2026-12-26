@@ -38,6 +38,8 @@ type Runtime struct {
 	state         model.BotState
 	runID         int64
 	openPos       *guardian.InternalPosition
+	entryInFlight int
+	entryEpoch    uint64
 	lastWSHealthy time.Time
 	cgScores      map[string]float64
 	exitMgr       *exit.Manager
@@ -86,6 +88,27 @@ func (rt *Runtime) OpenPosition() *guardian.InternalPosition {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 	return rt.openPos
+}
+
+func (rt *Runtime) beginEntryLifecycle() func() {
+	rt.mu.Lock()
+	rt.entryInFlight++
+	rt.entryEpoch++
+	rt.mu.Unlock()
+	return func() {
+		rt.mu.Lock()
+		if rt.entryInFlight > 0 {
+			rt.entryInFlight--
+		}
+		rt.entryEpoch++
+		rt.mu.Unlock()
+	}
+}
+
+func (rt *Runtime) entryLifecycleSnapshot() (bool, uint64) {
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	return rt.entryInFlight > 0, rt.entryEpoch
 }
 
 func (rt *Runtime) CoinGlassScore(symbol string) float64 {
@@ -230,18 +253,34 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				continue
 			}
 			rt.mu.RLock()
+			inFlight := rt.entryInFlight > 0
+			epochBefore := rt.entryEpoch
 			pos := rt.openPos
+			var posCopy *guardian.InternalPosition
+			if pos != nil {
+				cp := *pos
+				posCopy = &cp
+			}
 			rt.mu.RUnlock()
-			if pos != nil && (pos.Paper || pos.Status == "reconciling") {
+			if inFlight {
 				continue
 			}
-			if pos != nil {
+			if posCopy != nil && (posCopy.Paper || posCopy.Status == "reconciling" || posCopy.Status == "stop_placing") {
+				continue
+			}
+			if posCopy != nil {
 				rt.Risk.SetOpenPositions(1)
 			} else {
 				rt.Risk.SetOpenPositions(0)
 			}
-			res := rt.Guardian.Verify(ctx, pos)
+			res := rt.Guardian.Verify(ctx, posCopy)
 			if !res.OK {
+				if nowInFlight, epochAfter := rt.entryLifecycleSnapshot(); nowInFlight || epochAfter != epochBefore {
+					continue
+				}
+				if res.Details == "missing_exchange_stop" && posCopy != nil && posCopy.HasStop && posCopy.EntryTime > 0 && time.Since(time.UnixMilli(posCopy.EntryTime)) < 5*time.Second {
+					continue
+				}
 				sym := res.Symbol
 				if pos != nil {
 					sym = pos.Symbol
@@ -509,6 +548,8 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		return fmt.Errorf("blocked: %s", reason)
 	}
 
+	doneEntry := rt.beginEntryLifecycle()
+	defer doneEntry()
 	rt.SetState(ctx, model.StateEntryPending, symbol)
 	result, err := rt.Execution.PlacePostOnlyEntry(ctx, execution.EntryRequest{
 		Symbol: symbol, Side: side, Quantity: qty, LimitPrice: entry,
@@ -536,7 +577,7 @@ func (rt *Runtime) tryEnterSignal(ctx context.Context, sig model.ProSignal) erro
 		EntryPrice: result.FilledPx, StopPrice: stop, TakeProfitPrice: tp,
 		EntryTime: time.Now().UnixMilli(),
 		Playbook:  sig.Playbook, StrengthAtEntry: sig.Strength, Session: sig.Session,
-		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "open",
+		ExitPhase: "PROTECTED", ATRAtEntry: atr, RiskUSD: riskUSD, Fees: result.Fees, Status: "stop_placing",
 		EntryOrderID: result.OrderID, EntryClientOrderID: result.ClientOrderID,
 	}
 	rt.setOpenPos(pos)
