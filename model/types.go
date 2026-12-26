@@ -3,21 +3,21 @@ package model
 type BotState string
 
 const (
-	StateIdle          BotState = "IDLE"
-	StateScanning      BotState = "SCANNING"
-	StateSetupFound    BotState = "SETUP_FOUND"
-	StateRiskChecking  BotState = "RISK_CHECKING"
-	StateOrderPlacing  BotState = "ORDER_PLACING"
-	StateEntryPending  BotState = "ENTRY_PENDING"
-	StateEntryFilled   BotState = "ENTRY_FILLED"
-	StateStopPlacing   BotState = "STOP_PLACING"
-	StateInPosition    BotState = "IN_POSITION"
-	StateExitPending   BotState = "EXIT_PENDING"
-	StateClosed        BotState = "CLOSED"
-	StateCooldown      BotState = "COOLDOWN"
-	StatePaused        BotState = "PAUSED"
-	StateError         BotState = "ERROR"
-	StateKillSwitch    BotState = "KILL_SWITCH"
+	StateIdle         BotState = "IDLE"
+	StateScanning     BotState = "SCANNING"
+	StateSetupFound   BotState = "SETUP_FOUND"
+	StateRiskChecking BotState = "RISK_CHECKING"
+	StateOrderPlacing BotState = "ORDER_PLACING"
+	StateEntryPending BotState = "ENTRY_PENDING"
+	StateEntryFilled  BotState = "ENTRY_FILLED"
+	StateStopPlacing  BotState = "STOP_PLACING"
+	StateInPosition   BotState = "IN_POSITION"
+	StateExitPending  BotState = "EXIT_PENDING"
+	StateClosed       BotState = "CLOSED"
+	StateCooldown     BotState = "COOLDOWN"
+	StatePaused       BotState = "PAUSED"
+	StateError        BotState = "ERROR"
+	StateKillSwitch   BotState = "KILL_SWITCH"
 )
 
 type Side string
@@ -43,26 +43,50 @@ type OpenPositionView struct {
 	GuardianStatus  string  `json:"guardianStatus"`
 }
 
+type PnLBucket struct {
+	RealizedPnL     float64 `json:"realizedPnl"`
+	FeesPaid        float64 `json:"feesPaid"`
+	FundingPaid     float64 `json:"fundingPaid"`
+	NetPnLAfterFees float64 `json:"netPnlAfterFees"`
+	TodayPnL        float64 `json:"todayPnl"`
+	WeeklyPnL       float64 `json:"weeklyPnl"`
+	UnrealizedPnL   float64 `json:"unrealizedPnl"`
+	WalletBalance   float64 `json:"walletBalance,omitempty"`
+}
+
+type ReconciliationDelta struct {
+	RealizedPnL float64 `json:"realizedPnl"`
+	FeesPaid    float64 `json:"feesPaid"`
+	FundingPaid float64 `json:"fundingPaid"`
+	NetPnL      float64 `json:"netPnl"`
+}
+
 type DashboardSummary struct {
-	Mode             string  `json:"mode"`
-	BotStatus        string  `json:"botStatus"`
-	ActiveCapitalUsd float64 `json:"activeCapitalUsd"`
-	AccountBalance   float64 `json:"accountBalance"`
-	AvailableMargin  float64 `json:"availableMargin"`
-	OpenPnL          float64 `json:"openPnl"`
-	RealizedPnL      float64 `json:"realizedPnl"`
-	NetPnLAfterFees  float64 `json:"netPnlAfterFees"`
-	TodayPnL         float64 `json:"todayPnl"`
-	WeeklyPnL        float64 `json:"weeklyPnl"`
-	FeesPaid         float64 `json:"feesPaid"`
-	FundingPaid      float64 `json:"fundingPaid"`
-	DepositsTransfers float64 `json:"depositsTransfers"`
-	WalletBalance    float64 `json:"walletBalance"`
-	UnrealizedPnL    float64 `json:"unrealizedPnl"`
-	CurrentDrawdown  float64 `json:"currentDrawdown"`
-	KillSwitchActive bool    `json:"killSwitchActive"`
-	LastTradeSymbol  string  `json:"lastTradeSymbol"`
-	HasOpenPosition  bool    `json:"hasOpenPosition"`
-	TradingEnabled   bool    `json:"tradingEnabled"`
-	Testnet          bool    `json:"testnet"`
+	Mode                     string              `json:"mode"`
+	Env                      string              `json:"env"`
+	BotStatus                string              `json:"botStatus"`
+	ActiveCapitalUsd         float64             `json:"activeCapitalUsd"`
+	AllocatedStrategyCapital float64             `json:"allocatedStrategyCapital"`
+	AccountBalance           float64             `json:"accountBalance"`
+	AvailableMargin          float64             `json:"availableMargin"`
+	OpenPnL                  float64             `json:"openPnl"`
+	RealizedPnL              float64             `json:"realizedPnl"`
+	NetPnLAfterFees          float64             `json:"netPnlAfterFees"`
+	TodayPnL                 float64             `json:"todayPnl"`
+	WeeklyPnL                float64             `json:"weeklyPnl"`
+	FeesPaid                 float64             `json:"feesPaid"`
+	FundingPaid              float64             `json:"fundingPaid"`
+	DepositsTransfers        float64             `json:"depositsTransfers"`
+	WalletBalance            float64             `json:"walletBalance"`
+	ExchangeWalletBalance    float64             `json:"exchangeWalletBalance"`
+	UnrealizedPnL            float64             `json:"unrealizedPnl"`
+	CurrentDrawdown          float64             `json:"currentDrawdown"`
+	KillSwitchActive         bool                `json:"killSwitchActive"`
+	LastTradeSymbol          string              `json:"lastTradeSymbol"`
+	HasOpenPosition          bool                `json:"hasOpenPosition"`
+	TradingEnabled           bool                `json:"tradingEnabled"`
+	Testnet                  bool                `json:"testnet"`
+	Exchange                 PnLBucket           `json:"exchange"`
+	Ledger                   PnLBucket           `json:"ledger"`
+	Reconciliation           ReconciliationDelta `json:"reconciliation"`
 }

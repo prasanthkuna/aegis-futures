@@ -130,7 +130,9 @@ type PositionRisk struct {
 	Symbol           string `json:"symbol"`
 	PositionAmt      string `json:"positionAmt"`
 	EntryPrice       string `json:"entryPrice"`
+	MarkPrice        string `json:"markPrice"`
 	UnRealizedProfit string `json:"unRealizedProfit"`
+	LiquidationPrice string `json:"liquidationPrice"`
 	Leverage         string `json:"leverage"`
 	MarginType       string `json:"marginType"`
 	Isolated         bool   `json:"isolated"`

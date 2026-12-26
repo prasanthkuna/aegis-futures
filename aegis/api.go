@@ -10,11 +10,16 @@ import (
 	"strings"
 	"time"
 
+	"encore.app/binanceex"
 	"encore.app/config"
 	"encore.app/model"
 	"encore.app/strategy"
 	"encore.dev/beta/errs"
 )
+
+func binanceParse(s string) float64 {
+	return binanceex.ParseFloat(s)
+}
 
 type AdminAuth struct {
 	Authorization    string `header:"Authorization"`
@@ -29,18 +34,18 @@ func (h *AdminAuth) check() error {
 }
 
 type StatusResponse struct {
-	Status             string `json:"status"`
-	State              string `json:"state"`
-	TradingMode        string `json:"tradingMode"`
-	TradingEnabled     bool   `json:"tradingEnabled"`
-	PaperMode          bool   `json:"paperMode"`
-	Paused             bool   `json:"paused"`
-	Armed              bool   `json:"armed"`
-	UniverseSize       int    `json:"universeSize"`
-	Testnet            bool   `json:"testnet"`
-	Env                string `json:"env"`
-	Aggressive         bool   `json:"aggressive"`
-	LiveExecutionWired bool   `json:"liveExecutionWired"`
+	Status             string    `json:"status"`
+	State              string    `json:"state"`
+	TradingMode        string    `json:"tradingMode"`
+	TradingEnabled     bool      `json:"tradingEnabled"`
+	PaperMode          bool      `json:"paperMode"`
+	Paused             bool      `json:"paused"`
+	Armed              bool      `json:"armed"`
+	UniverseSize       int       `json:"universeSize"`
+	Testnet            bool      `json:"testnet"`
+	Env                string    `json:"env"`
+	Aggressive         bool      `json:"aggressive"`
+	LiveExecutionWired bool      `json:"liveExecutionWired"`
 	LiveOrderAttempts  uint64    `json:"liveOrderAttempts"`
 	ADL                ADLStatus `json:"adl"`
 }
@@ -113,13 +118,17 @@ func (s *Service) botArmed() bool {
 //encore:api public method=GET path=/status
 func (s *Service) Status(ctx context.Context) (*StatusResponse, error) {
 	snap := s.rt.Risk.Get()
+	env := aegisEnv()
+	if useTestnet() {
+		env = "demo"
+	}
 	return &StatusResponse{
 		Status: "ok", State: string(s.rt.State()),
 		TradingMode:    config.Live.Get().TradingMode,
 		TradingEnabled: tradingEnabled(), PaperMode: paperModeEnabled(),
 		Paused: snap.Paused, Armed: s.botArmed(),
 		UniverseSize: len(s.rt.Universe.ActiveSymbols()),
-		Testnet:      useTestnet(), Env: aegisEnv(),
+		Testnet:      useTestnet(), Env: env,
 		Aggressive:         config.IsCoreSwingAggressive(),
 		LiveExecutionWired: s.rt.Execution != nil && s.rt.Execution.Client != nil,
 		LiveOrderAttempts: func() uint64 {
@@ -137,22 +146,33 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 	live := config.Live.Get()
 	now := time.Now().UTC()
 	sum := &model.DashboardSummary{
-		BotStatus:        string(s.rt.State()),
-		ActiveCapitalUsd: live.ActiveCapitalUSD,
-		KillSwitchActive: s.rt.Risk.Get().KillSwitch,
-		TradingEnabled:   tradingEnabled() || paperModeEnabled(),
-		Testnet:          useTestnet(),
+		BotStatus:                string(s.rt.State()),
+		ActiveCapitalUsd:         live.ActiveCapitalUSD,
+		AllocatedStrategyCapital: live.ActiveCapitalUSD,
+		KillSwitchActive:         s.rt.Risk.Get().KillSwitch,
+		TradingEnabled:           tradingEnabled() || paperModeEnabled(),
+		Testnet:                  useTestnet(),
+		Env:                      aegisEnv(),
+	}
+	if useTestnet() {
+		sum.Env = "demo"
 	}
 
+	ledgerMode := "live"
 	if paperModeEnabled() && s.rt.PaperLedger() != nil {
 		pl := s.rt.PaperLedger()
 		today, week, _ := pl.RealizedSummary(now)
 		cum, cumFees := pl.Cumulative()
-		if dbNet, dbFees, _, err := s.rt.Ledger.CumulativeNetPnL(ctx, "paper"); err == nil {
+		if dbNet, dbFees, dbFund, err := s.rt.Ledger.CumulativeNetPnL(ctx, "paper"); err == nil {
 			cum = dbNet
 			cumFees = dbFees
+			sum.Ledger.FundingPaid = dbFund
 		}
 		sum.Mode = "paper"
+		sum.Ledger = model.PnLBucket{
+			RealizedPnL: cum, FeesPaid: cumFees, FundingPaid: sum.Ledger.FundingPaid,
+			NetPnLAfterFees: cum, TodayPnL: today, WeeklyPnL: week,
+		}
 		sum.TodayPnL = today
 		sum.WeeklyPnL = week
 		sum.RealizedPnL = cum
@@ -160,11 +180,20 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 		sum.FeesPaid = cumFees
 		sum.AccountBalance = live.ActiveCapitalUSD + cum
 		sum.AvailableMargin = sum.AccountBalance
+		sum.WalletBalance = sum.AccountBalance
 		sum.CurrentDrawdown = pl.MaxDrawdown()
+		ledgerMode = "paper"
 	} else {
 		today, week, _, _ := s.rt.Ledger.RealizedPnLSummaryMode(ctx, "live")
 		cum, cumFees, funding, _ := s.rt.Ledger.CumulativeNetPnL(ctx, "live")
 		sum.Mode = "live"
+		if useTestnet() {
+			sum.Mode = "demo"
+		}
+		sum.Ledger = model.PnLBucket{
+			RealizedPnL: cum, FeesPaid: cumFees, FundingPaid: funding,
+			NetPnLAfterFees: cum, TodayPnL: today, WeeklyPnL: week,
+		}
 		sum.RealizedPnL = cum
 		sum.NetPnLAfterFees = cum
 		sum.TodayPnL = today
@@ -173,37 +202,81 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 		sum.FundingPaid = funding
 		if s.rt.Execution != nil && s.rt.Execution.Client != nil {
 			if buckets, err := s.rt.Execution.Client.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err == nil {
-				sum.AccountBalance = buckets.WalletBalance
+				sum.Exchange = model.PnLBucket{
+					RealizedPnL:     buckets.RealizedPnL,
+					FeesPaid:        -buckets.Commission,
+					FundingPaid:     buckets.Funding,
+					NetPnLAfterFees: buckets.RealizedPnL + buckets.Commission + buckets.Funding,
+					UnrealizedPnL:   buckets.UnrealizedPnL,
+					WalletBalance:   buckets.WalletBalance,
+				}
+				sum.ExchangeWalletBalance = buckets.WalletBalance
 				sum.WalletBalance = buckets.WalletBalance
+				sum.AccountBalance = buckets.WalletBalance
 				sum.AvailableMargin = buckets.AvailableMargin
-				sum.UnrealizedPnL = buckets.UnrealizedPnL
-				sum.OpenPnL = buckets.UnrealizedPnL
-				sum.RealizedPnL = buckets.RealizedPnL
-				sum.FeesPaid = -buckets.Commission
-				sum.FundingPaid = buckets.Funding
 				sum.DepositsTransfers = buckets.Transfers
 			}
 		}
+		sum.Reconciliation = model.ReconciliationDelta{
+			RealizedPnL: sum.Exchange.RealizedPnL - sum.Ledger.RealizedPnL,
+			FeesPaid:    sum.Exchange.FeesPaid - sum.Ledger.FeesPaid,
+			FundingPaid: sum.Exchange.FundingPaid - sum.Ledger.FundingPaid,
+			NetPnL:      sum.Exchange.NetPnLAfterFees - sum.Ledger.NetPnLAfterFees,
+		}
 		sum.CurrentDrawdown = s.maxDrawdown(ctx)
+	}
+
+	upnl := s.consistentUnrealized(ctx)
+	sum.UnrealizedPnL = upnl
+	sum.OpenPnL = upnl
+	sum.Ledger.UnrealizedPnL = upnl
+	if sum.Exchange.WalletBalance != 0 || sum.Exchange.UnrealizedPnL != 0 {
+		sum.Exchange.UnrealizedPnL = upnl
 	}
 
 	if pos := s.rt.OpenPosition(); pos != nil {
 		sum.HasOpenPosition = true
 		sum.LastTradeSymbol = pos.Symbol
-		st, ok := s.rt.Hub.Snapshot(pos.Symbol)
-		if ok && pos.EntryPrice > 0 {
-			sum.OpenPnL = unrealizedPnL(pos.Side, pos.EntryPrice, st.LastPrice, pos.Quantity)
-		}
 	} else {
 		var lastSym sql.NullString
-		if err := db.QueryRow(ctx, `
-			SELECT symbol FROM trades
-			ORDER BY COALESCE(exit_time, entry_time) DESC LIMIT 1
-		`).Scan(&lastSym); err == nil && lastSym.Valid {
+		q := `SELECT symbol FROM trades WHERE mode = $1 ORDER BY COALESCE(exit_time, entry_time) DESC LIMIT 1`
+		if err := db.QueryRow(ctx, q, ledgerMode).Scan(&lastSym); err == nil && lastSym.Valid {
 			sum.LastTradeSymbol = lastSym.String
 		}
 	}
 	return sum, nil
+}
+
+func (s *Service) consistentUnrealized(ctx context.Context) float64 {
+	pos := s.rt.OpenPosition()
+	if pos == nil {
+		return 0
+	}
+	qty := pos.Quantity
+	if pos.RemainingQty > 0 {
+		qty = pos.RemainingQty
+	}
+	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
+		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
+			for _, r := range risks {
+				if r.Symbol != pos.Symbol {
+					continue
+				}
+				if v := parseFloat(r.UnRealizedProfit); v != 0 || parseFloat(r.PositionAmt) != 0 {
+					return parseFloat(r.UnRealizedProfit)
+				}
+			}
+		}
+	}
+	st, ok := s.rt.Hub.Snapshot(pos.Symbol)
+	if ok && pos.EntryPrice > 0 {
+		return unrealizedPnL(pos.Side, pos.EntryPrice, st.LastPrice, qty)
+	}
+	return 0
+}
+
+func parseFloat(s string) float64 {
+	return binanceParse(s)
 }
 
 func unrealizedPnL(side model.Side, entry, current, qty float64) float64 {
@@ -292,7 +365,7 @@ func (s *Service) Radar(ctx context.Context) (*RadarResponse, error) {
 		MinTradeScore: minScore, WatchMinScore: watchMin, APlusTradeScore: aplus,
 		Armed: armed, TradingEnabled: tradingEnabled(), Paused: riskSnap.Paused,
 		KillSwitch: riskSnap.KillSwitch, TradesToday: riskSnap.TradesToday,
-		MaxTradesPerDay: live.MaxTradesPerDay, OpenPositions: openN,
+		MaxTradesPerDay: config.EffectiveMaxTradesPerDay(time.Now().UTC()), OpenPositions: openN,
 		MaxOpenPositions: live.MaxOpenPositions, TodayPnL: riskSnap.DailyPnL,
 		DailyHardStopUsd: live.DailyHardStopUSD,
 	}
@@ -354,10 +427,14 @@ func (s *Service) OpenPositions(ctx context.Context) (*OpenPositionsResponse, er
 	}
 	live := config.Live.Get()
 	st, _ := s.rt.Hub.Snapshot(pos.Symbol)
-	upnl := unrealizedPnL(pos.Side, pos.EntryPrice, st.LastPrice, pos.Quantity)
+	upnl := s.consistentUnrealized(ctx)
 	rMult := 0.0
-	if live.RiskPerTradeUSD > 0 {
-		rMult = upnl / live.RiskPerTradeUSD
+	riskUSD := pos.RiskUSD
+	if riskUSD <= 0 {
+		riskUSD = live.RiskPerTradeUSD
+	}
+	if riskUSD > 0 {
+		rMult = upnl / riskUSD
 	}
 	secs := int64(0)
 	if pos.EntryTime > 0 {
@@ -376,23 +453,32 @@ func (s *Service) OpenPositions(ctx context.Context) (*OpenPositionsResponse, er
 }
 
 type ClosedTrade struct {
-	ID         int64      `json:"id"`
-	Symbol     string     `json:"symbol"`
-	Side       string     `json:"side"`
-	EntryTime  time.Time  `json:"entryTime"`
-	ExitTime   *time.Time `json:"exitTime"`
-	EntryPrice float64    `json:"entryPrice"`
-	ExitPrice  *float64   `json:"exitPrice"`
-	Quantity   float64    `json:"quantity"`
-	GrossPnL   float64    `json:"grossPnl"`
-	Fees       float64    `json:"fees"`
-	Funding    float64    `json:"funding"`
-	NetPnL     float64    `json:"netPnl"`
-	RMultiple  float64    `json:"rMultiple"`
-	ExitReason string     `json:"exitReason"`
-	TradeScore float64    `json:"tradeScore"`
-	Session    *string    `json:"session"`
-	MistakeTag *string    `json:"mistakeTag"`
+	ID          int64      `json:"id"`
+	Symbol      string     `json:"symbol"`
+	Side        string     `json:"side"`
+	EntryTime   time.Time  `json:"entryTime"`
+	ExitTime    *time.Time `json:"exitTime"`
+	EntryPrice  float64    `json:"entryPrice"`
+	ExitPrice   *float64   `json:"exitPrice"`
+	Quantity    float64    `json:"quantity"`
+	GrossPnL    float64    `json:"grossPnl"`
+	Fees        float64    `json:"fees"`
+	Funding     float64    `json:"funding"`
+	NetPnL      float64    `json:"netPnl"`
+	RMultiple   float64    `json:"rMultiple"`
+	ExitReason  string     `json:"exitReason"`
+	TradeScore  float64    `json:"tradeScore"`
+	Session     *string    `json:"session"`
+	MistakeTag  *string    `json:"mistakeTag"`
+	Playbook    string     `json:"playbook"`
+	Mode        string     `json:"mode"`
+	HoldSeconds int64      `json:"holdSeconds"`
+	Slippage    *float64   `json:"slippage,omitempty"`
+	Cohort      string     `json:"cohort"`
+}
+
+type ClosedTradesQuery struct {
+	Mode string `query:"mode"`
 }
 
 type TradesResponse struct {
@@ -400,30 +486,48 @@ type TradesResponse struct {
 }
 
 //encore:api public method=GET path=/trades/closed
-func (s *Service) ClosedTrades(ctx context.Context) (*TradesResponse, error) {
-	if paperModeEnabled() && s.rt.PaperLedger() != nil {
+func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*TradesResponse, error) {
+	mode := "live"
+	if paperModeEnabled() {
+		mode = "paper"
+	}
+	if q != nil && strings.TrimSpace(q.Mode) != "" {
+		mode = strings.ToLower(strings.TrimSpace(q.Mode))
+	}
+	if mode == "demo" {
+		mode = "live" // demo fills persist as live-mode ledger rows on the demo account
+	}
+	if paperModeEnabled() && s.rt.PaperLedger() != nil && mode == "paper" {
 		raw := s.rt.PaperLedger().ClosedTrades()
 		trades := make([]ClosedTrade, 0, len(raw))
 		for _, t := range raw {
 			exitPx := t.ExitPrice
+			hold := int64(0)
+			if !t.ExitTime.IsZero() && !t.EntryTime.IsZero() {
+				hold = int64(t.ExitTime.Sub(t.EntryTime).Seconds())
+			}
 			trades = append(trades, ClosedTrade{
 				ID: t.ID, Symbol: t.Symbol, Side: string(t.Side),
 				EntryTime: t.EntryTime, ExitTime: &t.ExitTime,
 				EntryPrice: t.EntryPrice, ExitPrice: &exitPx,
 				Quantity: t.Quantity, GrossPnL: t.GrossPnL, Fees: t.Fees,
 				NetPnL: t.NetPnL, RMultiple: t.RMultiple, ExitReason: t.ExitReason,
-				TradeScore: 1, Session: &t.Session,
+				TradeScore: 1, Session: &t.Session, Playbook: t.Playbook,
+				Mode: "paper", HoldSeconds: hold, Cohort: config.CohortForSymbol(t.Symbol),
 			})
 		}
 		return &TradesResponse{Trades: trades}, nil
 	}
 	rows, err := db.Query(ctx, `
-		SELECT id, symbol, side, entry_time, exit_time, entry_price, exit_price,
-			quantity, gross_pnl, fees, funding, net_pnl, r_multiple,
-			exit_reason, trade_score, session
-		FROM trades WHERE exit_time IS NOT NULL
-		ORDER BY exit_time DESC LIMIT 100
-	`)
+		SELECT t.id, t.symbol, t.side, t.entry_time, t.exit_time, t.entry_price, t.exit_price,
+			t.quantity, t.gross_pnl, t.fees, t.funding, t.net_pnl, t.r_multiple,
+			t.exit_reason, t.trade_score, t.session, COALESCE(t.entry_reason,''), t.mode,
+			o.price, COALESCE(o.avg_price, t.entry_price)
+		FROM trades t
+		LEFT JOIN orders o ON o.id = t.entry_order_id
+		WHERE t.exit_time IS NOT NULL AND t.mode = $1
+		ORDER BY t.exit_time DESC LIMIT 100
+	`, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -431,11 +535,21 @@ func (s *Service) ClosedTrades(ctx context.Context) (*TradesResponse, error) {
 	trades := make([]ClosedTrade, 0)
 	for rows.Next() {
 		var t ClosedTrade
+		var planned, filled sql.NullFloat64
 		if err := rows.Scan(&t.ID, &t.Symbol, &t.Side, &t.EntryTime, &t.ExitTime,
 			&t.EntryPrice, &t.ExitPrice, &t.Quantity, &t.GrossPnL, &t.Fees, &t.Funding,
-			&t.NetPnL, &t.RMultiple, &t.ExitReason, &t.TradeScore, &t.Session); err != nil {
+			&t.NetPnL, &t.RMultiple, &t.ExitReason, &t.TradeScore, &t.Session, &t.Playbook, &t.Mode,
+			&planned, &filled); err != nil {
 			return nil, err
 		}
+		if t.ExitTime != nil && !t.EntryTime.IsZero() {
+			t.HoldSeconds = int64(t.ExitTime.Sub(t.EntryTime).Seconds())
+		}
+		if planned.Valid && planned.Float64 > 0 && filled.Valid && filled.Float64 > 0 && t.Quantity > 0 {
+			slip := math.Abs(filled.Float64-planned.Float64) * t.Quantity
+			t.Slippage = &slip
+		}
+		t.Cohort = config.CohortForSymbol(t.Symbol)
 		trades = append(trades, t)
 	}
 	return &TradesResponse{Trades: trades}, nil
@@ -490,6 +604,8 @@ type RiskEvent struct {
 	Message     string    `json:"message"`
 	ActionTaken *string   `json:"actionTaken"`
 	Resolved    bool      `json:"resolved"`
+	Count       int       `json:"count"`
+	Title       string    `json:"title"`
 }
 
 type RiskEventsResponse struct {
@@ -506,16 +622,82 @@ func (s *Service) RiskEvents(ctx context.Context) (*RiskEventsResponse, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	events := make([]RiskEvent, 0)
+	raw := make([]RiskEvent, 0)
 	for rows.Next() {
 		var e RiskEvent
 		if err := rows.Scan(&e.ID, &e.Timestamp, &e.Severity, &e.Type, &e.Symbol,
 			&e.Message, &e.ActionTaken, &e.Resolved); err != nil {
 			return nil, err
 		}
-		events = append(events, e)
+		e.Title = alertTitle(e)
+		e.Count = 1
+		raw = append(raw, e)
 	}
-	return &RiskEventsResponse{Events: events}, nil
+	return &RiskEventsResponse{Events: groupRiskEvents(raw)}, nil
+}
+
+func alertTitle(e RiskEvent) string {
+	action := ""
+	if e.ActionTaken != nil {
+		action = *e.ActionTaken
+	}
+	switch {
+	case e.Type == "guardian" && action == "emergency_close":
+		return "Guardian emergency close"
+	case e.Type == "guardian" && action == "reconcile_close":
+		return "Guardian reconciled a flat exchange position"
+	case e.Type == "guardian" && strings.Contains(e.Message, "missing_exchange_stop"):
+		return "Guardian found a missing exchange stop"
+	case e.Type == "guardian":
+		return "Guardian safety check failed: " + e.Message
+	case e.Type == "stop_failed":
+		return "Protective stop could not be placed"
+	case e.Type == "tp_failed":
+		return "Profit-target order could not be placed"
+	case e.Type == "state_mismatch":
+		return "Saved position and exchange position disagree"
+	default:
+		if e.Type != "" {
+			return e.Type
+		}
+		return e.Message
+	}
+}
+
+func groupRiskEvents(in []RiskEvent) []RiskEvent {
+	type key struct {
+		typ, msg, action, sym string
+		resolved              bool
+	}
+	order := make([]key, 0)
+	grouped := map[key]RiskEvent{}
+	for _, e := range in {
+		sym := ""
+		if e.Symbol != nil {
+			sym = *e.Symbol
+		}
+		act := ""
+		if e.ActionTaken != nil {
+			act = *e.ActionTaken
+		}
+		k := key{typ: e.Type, msg: e.Message, action: act, sym: sym, resolved: e.Resolved}
+		if prev, ok := grouped[k]; ok {
+			prev.Count++
+			if e.Timestamp.After(prev.Timestamp) {
+				prev.Timestamp = e.Timestamp
+				prev.ID = e.ID
+			}
+			grouped[k] = prev
+			continue
+		}
+		grouped[k] = e
+		order = append(order, k)
+	}
+	out := make([]RiskEvent, 0, len(order))
+	for _, k := range order {
+		out = append(out, grouped[k])
+	}
+	return out
 }
 
 type StrategyTruthResponse struct {
@@ -638,29 +820,47 @@ func (s *Service) GetStrategyTruth(ctx context.Context) (*StrategyTruthResponse,
 }
 
 type ConfigResponse struct {
-	AccountCapitalUsd float64 `json:"accountCapitalUsd"`
-	ActiveCapitalUsd  float64 `json:"activeCapitalUsd"`
-	MaxLeverage       int     `json:"maxLeverage"`
-	RiskPerTradeUsd   float64 `json:"riskPerTradeUsd"`
-	MaxOpenPositions  int     `json:"maxOpenPositions"`
-	MaxTradesPerDay   int     `json:"maxTradesPerDay"`
-	DailyHardStopUsd  float64 `json:"dailyHardStopUsd"`
-	WeeklyHardStopUsd float64 `json:"weeklyHardStopUsd"`
-	MinTradeScore     float64 `json:"minTradeScore"`
+	AccountCapitalUsd   float64 `json:"accountCapitalUsd"`
+	ActiveCapitalUsd    float64 `json:"activeCapitalUsd"`
+	MaxLeverage         int     `json:"maxLeverage"`
+	RiskPerTradeUsd     float64 `json:"riskPerTradeUsd"`
+	MaxOpenPositions    int     `json:"maxOpenPositions"`
+	MaxTradesPerDay     int     `json:"maxTradesPerDay"`
+	DailyHardStopUsd    float64 `json:"dailyHardStopUsd"`
+	WeeklyHardStopUsd   float64 `json:"weeklyHardStopUsd"`
+	MinTradeScore       float64 `json:"minTradeScore"`
+	DailyTradeCapActive bool    `json:"dailyTradeCapActive"`
+	DemoSoakUntil       string  `json:"demoSoakUntil,omitempty"`
+	TradingMode         string  `json:"tradingMode"`
+	Testnet             bool    `json:"testnet"`
+	ConfiguredMaxTrades int     `json:"configuredMaxTradesPerDay"`
 }
 
 //encore:api public method=GET path=/config/current
 func (s *Service) CurrentConfig(ctx context.Context) (*ConfigResponse, error) {
-	var c ConfigResponse
-	err := db.QueryRow(ctx, `
-		SELECT account_capital_usd, active_capital_usd, max_leverage, risk_per_trade_usd,
-			max_open_positions, max_trades_per_day, daily_hard_stop_usd, weekly_hard_stop_usd,
-			min_trade_score
-		FROM bot_config WHERE id = 'default'
-	`).Scan(&c.AccountCapitalUsd, &c.ActiveCapitalUsd, &c.MaxLeverage, &c.RiskPerTradeUsd,
-		&c.MaxOpenPositions, &c.MaxTradesPerDay, &c.DailyHardStopUsd, &c.WeeklyHardStopUsd,
-		&c.MinTradeScore)
-	return &c, err
+	_ = ctx
+	live := config.Live.Get()
+	now := time.Now().UTC()
+	effective := config.EffectiveMaxTradesPerDay(now)
+	c := ConfigResponse{
+		AccountCapitalUsd:   live.AccountCapitalUSD,
+		ActiveCapitalUsd:    live.ActiveCapitalUSD,
+		MaxLeverage:         live.MaxLeverage,
+		RiskPerTradeUsd:     live.RiskPerTradeUSD,
+		MaxOpenPositions:    live.MaxOpenPositions,
+		MaxTradesPerDay:     effective,
+		DailyHardStopUsd:    live.DailyHardStopUSD,
+		WeeklyHardStopUsd:   live.WeeklyHardStopUSD,
+		MinTradeScore:       live.MinTradeScore,
+		DailyTradeCapActive: effective > 0,
+		TradingMode:         live.TradingMode,
+		Testnet:             useTestnet(),
+		ConfiguredMaxTrades: live.MaxTradesPerDay,
+	}
+	if useTestnet() {
+		c.DemoSoakUntil = config.DemoDailyCapRemovedUntil.Format(time.RFC3339)
+	}
+	return &c, nil
 }
 
 type configAuditPayload struct {
@@ -754,8 +954,11 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		}
 	}
 	if req.MaxTradesPerDay != nil {
-		if *req.MaxTradesPerDay <= 0 {
-			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxTradesPerDay must be > 0"}
+		if *req.MaxTradesPerDay < 0 {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxTradesPerDay must be >= 0"}
+		}
+		if *req.MaxTradesPerDay == 0 && !useTestnet() {
+			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxTradesPerDay must be > 0 on mainnet"}
 		}
 		if _, err := db.Exec(ctx, `UPDATE bot_config SET max_trades_per_day = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxTradesPerDay); err != nil {
 			return nil, err
@@ -805,11 +1008,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		return nil, err
 	}
 	if config.IsCoreSwingMode() {
-		snap := config.Live.Get()
-		snap.TradingMode = config.TradingModeCoreSwing
-		snap.MaxLeverage = config.CapLeverage(snap.MaxLeverage)
-		snap.MarginType = config.RequiredMarginType
-		config.Live.Apply(snap)
+		config.EnforceCoreSwingSafety()
 	}
 	return s.CurrentConfig(ctx)
 }

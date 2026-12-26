@@ -32,6 +32,7 @@ func initService() (*Service, error) {
 	hub := market.NewHub()
 	net := binanceex.ResolveNetwork(context.Background(), useTestnet())
 	config.SetPaperMode(paperModeEnabled())
+	config.SetDemoNetwork(useTestnet())
 
 	// Public market-data client is always unauthenticated. Paper mode must never
 	// instantiate or wire a signed live execution client.
@@ -79,8 +80,9 @@ func initService() (*Service, error) {
 	config.SetCoreSwingMode(coreSwingEnabled(), aggressiveMode())
 	if config.IsCoreSwingMode() {
 		config.ApplyCoreSwingLiveConfig()
+		config.EnforceCoreSwingSafety()
 		uni.SetCoreOnly(true)
-		log.Printf("core swing mode ON (conservative=%v)", !config.IsCoreSwingAggressive())
+		log.Printf("core swing mode ON (conservative=%v demo=%v symbols=%d)", !config.IsCoreSwingAggressive(), useTestnet(), len(config.CoreSwingSymbols()))
 	}
 
 	cb := binanceex.WSCallbacks{

@@ -87,6 +87,25 @@ func (s *Store) InsertRiskEvent(ctx context.Context, severity, typ, symbol, mess
 	`, severity, typ, symbol, message, action)
 }
 
+func (s *Store) ResolveRiskEvents(ctx context.Context, typ, symbol string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if typ == "" {
+		return nil
+	}
+	if symbol == "" {
+		return s.db.Exec(ctx, `
+			UPDATE risk_events SET resolved = true
+			WHERE resolved = false AND type = $1
+		`, typ)
+	}
+	return s.db.Exec(ctx, `
+		UPDATE risk_events SET resolved = true
+		WHERE resolved = false AND type = $1 AND COALESCE(symbol,'') = $2
+	`, typ, symbol)
+}
+
 func (s *Store) InsertMissedTrade(ctx context.Context, symbol, side string, score float64, reason string) error {
 	if s == nil || s.db == nil {
 		return nil

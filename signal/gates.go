@@ -1,16 +1,18 @@
 package signal
 
 import (
+	"time"
+
 	"encore.app/config"
 	"encore.app/model"
 	"encore.app/risk"
 )
 
 type GateInput struct {
-	RiskSnap      risk.Snapshot
-	InFundingWin  bool
-	SpreadBps     float64
-	MaxSpreadBps  float64
+	RiskSnap       risk.Snapshot
+	InFundingWin   bool
+	SpreadBps      float64
+	MaxSpreadBps   float64
 	LiqDistancePct float64
 }
 
@@ -29,9 +31,9 @@ func EntryBlocked(in GateInput) (bool, string) {
 	}
 	cfg := config.Live.Get()
 	if in.RiskSnap.OpenPositions >= cfg.MaxOpenPositions {
-		return true, "max_positions"
+		return true, "in_position"
 	}
-	if in.RiskSnap.TradesToday >= cfg.MaxTradesPerDay {
+	if !config.DailyTradeCapDisabled(time.Now().UTC(), cfg.MaxTradesPerDay) && in.RiskSnap.TradesToday >= cfg.MaxTradesPerDay {
 		return true, "max_trades_per_day"
 	}
 	if in.RiskSnap.DailyPnL <= -cfg.DailyHardStopUSD {

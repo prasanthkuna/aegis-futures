@@ -1,0 +1,204 @@
+package aegis
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"encore.app/config"
+	"encore.app/model"
+)
+
+type StrategyRadarRow struct {
+	Symbol         string            `json:"symbol"`
+	Playbook       string            `json:"playbook"`
+	Cohort         string            `json:"cohort"`
+	Side           string            `json:"side"`
+	Readiness      int               `json:"readiness"`
+	RuleChecks     []model.RuleCheck `json:"ruleChecks"`
+	QuoteVolume24h float64           `json:"quoteVolume24h"`
+	SpreadBps      float64           `json:"spreadBps"`
+	ATR            float64           `json:"atr"`
+	BlockReason    string            `json:"blockReason"`
+	WaitReason     string            `json:"waitReason"`
+	NextBarCheck   time.Time         `json:"nextBarCheck"`
+	Price          float64           `json:"price"`
+	Triggered      bool              `json:"triggered"`
+}
+
+type StrategyRadarResponse struct {
+	Items            []StrategyRadarRow `json:"items"`
+	GeneratedAt      time.Time          `json:"generatedAt"`
+	UniverseSize     int                `json:"universeSize"`
+	MaxOpenPositions int                `json:"maxOpenPositions"`
+	Demo             bool               `json:"demo"`
+}
+
+//encore:api public method=GET path=/strategy/radar
+func (s *Service) StrategyRadar(ctx context.Context) (*StrategyRadarResponse, error) {
+	out := s.rankSignals(ctx)
+	items := make([]StrategyRadarRow, 0, len(out.Universe))
+	for _, sig := range out.Universe {
+		reason := sig.BlockReason
+		if reason == "" {
+			reason = sig.WaitReason
+		}
+		items = append(items, StrategyRadarRow{
+			Symbol: sig.Symbol, Playbook: sig.Playbook, Cohort: sig.Cohort,
+			Side: string(sig.Side), Readiness: sig.Readiness, RuleChecks: sig.RuleChecks,
+			QuoteVolume24h: sig.QuoteVol24, SpreadBps: sig.SpreadBps, ATR: sig.Extra.ATR,
+			BlockReason: reason, WaitReason: sig.WaitReason, NextBarCheck: sig.NextBarCheck,
+			Price: sig.Price, Triggered: sig.PlaybookTriggered,
+		})
+	}
+	return &StrategyRadarResponse{
+		Items: items, GeneratedAt: time.Now().UTC(),
+		UniverseSize: len(items), MaxOpenPositions: config.Live.Get().MaxOpenPositions,
+		Demo: useTestnet(),
+	}, nil
+}
+
+type TournamentAPIResponse struct {
+	Available   bool            `json:"available"`
+	Reason      string          `json:"reason,omitempty"`
+	Source      string          `json:"source,omitempty"`
+	Report      json.RawMessage `json:"report,omitempty"`
+	Candidates  []string        `json:"candidates"`
+	Decision    string          `json:"decision,omitempty"`
+	GeneratedAt string          `json:"generatedAt,omitempty"`
+}
+
+var tournamentCandidateIDs = []string{
+	"c1_btc_s4_squeeze",
+	"c2_btc_squeeze_flow",
+	"c3_donchian_4h",
+	"c4_ema200_rsi",
+	"c5_no_trade",
+}
+
+func tournamentReportPaths() []string {
+	var paths []string
+	if v := strings.TrimSpace(os.Getenv("AEGIS_TOURNAMENT_REPORT")); v != "" {
+		paths = append(paths, v)
+	}
+	paths = append(paths,
+		"backtest/reports/tournament_btcusdt.json",
+		"reports/tournament_btcusdt.json",
+		"tournament_btcusdt.json",
+	)
+	return paths
+}
+
+//encore:api public method=GET path=/research/tournament
+func (s *Service) ResearchTournament(ctx context.Context) (*TournamentAPIResponse, error) {
+	_ = ctx
+	_ = s
+	out := &TournamentAPIResponse{Candidates: tournamentCandidateIDs}
+	for _, p := range tournamentReportPaths() {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			if abs, aerr := filepath.Abs(p); aerr == nil {
+				body, err = os.ReadFile(abs)
+			}
+		}
+		if err != nil || len(body) == 0 {
+			continue
+		}
+		if !json.Valid(body) {
+			continue
+		}
+		var meta struct {
+			GeneratedAt time.Time `json:"generated_at"`
+			Decision    struct {
+				FundingRecommendation string `json:"funding_recommendation"`
+			} `json:"decision"`
+		}
+		_ = json.Unmarshal(body, &meta)
+		out.Available = true
+		out.Source = p
+		out.Report = body
+		out.Decision = meta.Decision.FundingRecommendation
+		if !meta.GeneratedAt.IsZero() {
+			out.GeneratedAt = meta.GeneratedAt.UTC().Format(time.RFC3339)
+		}
+		return out, nil
+	}
+	out.Available = false
+	out.Reason = "No tournament report file is present. Run the research tournament to generate real scorecard numbers; this endpoint never fabricates results."
+	return out, nil
+}
+
+type CohortRollup struct {
+	Cohort   string  `json:"cohort"`
+	Trades   int     `json:"trades"`
+	Wins     int     `json:"wins"`
+	NetPnL   float64 `json:"netPnl"`
+	Fees     float64 `json:"fees"`
+	Funding  float64 `json:"funding"`
+	GrossPnL float64 `json:"grossPnl"`
+	AvgR     float64 `json:"avgR"`
+}
+
+type AttributionResponse struct {
+	Mode           string                    `json:"mode"`
+	CoreValidated  CohortRollup              `json:"coreValidated"`
+	DemoSoak       CohortRollup              `json:"demoSoak"`
+	Ledger         model.PnLBucket           `json:"ledger"`
+	Exchange       model.PnLBucket           `json:"exchange"`
+	Reconciliation model.ReconciliationDelta `json:"reconciliation"`
+}
+
+//encore:api public method=GET path=/dashboard/attribution
+func (s *Service) DashboardAttribution(ctx context.Context) (*AttributionResponse, error) {
+	sum, err := s.DashboardSummary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mode := "live"
+	if paperModeEnabled() {
+		mode = "paper"
+	}
+	out := &AttributionResponse{
+		Mode: sum.Mode, Ledger: sum.Ledger, Exchange: sum.Exchange, Reconciliation: sum.Reconciliation,
+		CoreValidated: CohortRollup{Cohort: config.CohortCoreValidated},
+		DemoSoak:      CohortRollup{Cohort: config.CohortDemoSoak},
+	}
+	rows, err := db.Query(ctx, `
+		SELECT symbol, COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0),
+			COALESCE(SUM(gross_pnl),0), COUNT(*)::int,
+			COUNT(*) FILTER (WHERE net_pnl > 0)::int,
+			COALESCE(AVG(r_multiple),0)
+		FROM trades WHERE exit_time IS NOT NULL AND mode = $1
+		GROUP BY symbol
+	`, mode)
+	if err != nil {
+		return out, nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sym string
+		var net, fees, funding, gross, avgR float64
+		var n, wins int
+		if err := rows.Scan(&sym, &net, &fees, &funding, &gross, &n, &wins, &avgR); err != nil {
+			continue
+		}
+		dst := &out.DemoSoak
+		if config.IsCoreValidatedSymbol(sym) {
+			dst = &out.CoreValidated
+		}
+		prevN := dst.Trades
+		dst.Trades += n
+		dst.Wins += wins
+		dst.NetPnL += net
+		dst.Fees += fees
+		dst.Funding += funding
+		dst.GrossPnL += gross
+		if dst.Trades > 0 {
+			dst.AvgR = (dst.AvgR*float64(prevN) + avgR*float64(n)) / float64(dst.Trades)
+		}
+	}
+	return out, nil
+}

@@ -27,5 +27,8 @@ func loadBotConfig(ctx context.Context) error {
 		s.MarginType = config.RequiredMarginType
 	}
 	config.Live.Apply(s)
+	if config.IsCoreSwingMode() {
+		config.EnforceCoreSwingSafety()
+	}
 	return nil
 }

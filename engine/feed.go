@@ -8,19 +8,31 @@ import (
 	"encore.app/signal"
 )
 
-const maxFeed = 60
+const maxFeed = 80
+const scanFeedMinInterval = 30 * time.Second
 
 func (rt *Runtime) recordScan(out signal.RankOutput) {
 	rt.feedMu.Lock()
 	defer rt.feedMu.Unlock()
 
+	key := fmt.Sprintf("%d/%d/%d/%d/%v",
+		out.Heartbeat.SymbolsScanned, out.Heartbeat.Candidates,
+		out.Heartbeat.WillFireCount, out.Heartbeat.MaxStrength,
+		out.Heartbeat.MarketDataHealthy)
+	now := nowUTC()
+	if key == rt.lastScanFeedKey && !rt.lastScanFeedAt.IsZero() && now.Sub(rt.lastScanFeedAt) < scanFeedMinInterval {
+		return
+	}
+	rt.lastScanFeedAt = now
+	rt.lastScanFeedKey = key
+
 	rt.feed = append(rt.feed, model.SignalFeedEvent{
-		At: nowUTC(), Kind: "scan",
+		At: now, Kind: "scan", Level: "debug", Source: "engine",
 		Message: fmt.Sprintf(
-			"scanned %d · %d above floor · %d near-miss · %d will-fire · max %d",
-			out.Heartbeat.SymbolsScanned, out.Heartbeat.AboveFloor,
-			out.Heartbeat.NearMissCount, out.Heartbeat.WillFireCount,
-			out.Heartbeat.MaxStrength,
+			"scanned %d · %d triggers · %d will-fire · max readiness %d · data healthy=%v",
+			out.Heartbeat.SymbolsScanned, out.Heartbeat.Candidates,
+			out.Heartbeat.WillFireCount, out.Heartbeat.MaxStrength,
+			out.Heartbeat.MarketDataHealthy,
 		),
 	})
 
@@ -29,26 +41,41 @@ func (rt *Runtime) recordScan(out signal.RankOutput) {
 			continue
 		}
 		rt.feed = append(rt.feed, model.SignalFeedEvent{
-			At: nowUTC(), Kind: "will_fire", Symbol: s.Symbol,
+			At: now, Kind: "will_fire", Symbol: s.Symbol,
 			Strength: s.Strength, Playbook: s.Playbook,
-			Message: fmt.Sprintf("%s %s str %d — auto entry eligible", s.Symbol, s.Side, s.Strength),
+			Level: "info", Source: "strategy",
+			Message: fmt.Sprintf("%s %s readiness %d — auto entry eligible", s.Symbol, s.Side, s.Readiness),
 		})
 	}
-	if len(rt.feed) > maxFeed {
-		rt.feed = rt.feed[len(rt.feed)-maxFeed:]
-	}
+	rt.trimFeedLocked()
 }
 
 func (rt *Runtime) recordExecute(sym string, ok bool, msg string) {
-	rt.feedMu.Lock()
-	defer rt.feedMu.Unlock()
+	level := "info"
+	if !ok {
+		level = "warn"
+	}
 	kind := "execute_ok"
 	if !ok {
 		kind = "execute_fail"
 	}
+	rt.recordLifecycle(kind, sym, level, "engine", msg)
+}
+
+func (rt *Runtime) recordLifecycle(kind, sym, level, source, msg string) {
+	if rt == nil {
+		return
+	}
+	rt.feedMu.Lock()
+	defer rt.feedMu.Unlock()
 	rt.feed = append(rt.feed, model.SignalFeedEvent{
 		At: nowUTC(), Kind: kind, Symbol: sym, Message: msg,
+		Level: level, Source: source,
 	})
+	rt.trimFeedLocked()
+}
+
+func (rt *Runtime) trimFeedLocked() {
 	if len(rt.feed) > maxFeed {
 		rt.feed = rt.feed[len(rt.feed)-maxFeed:]
 	}
