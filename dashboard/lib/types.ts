@@ -17,6 +17,14 @@ export type ReconciliationDelta = {
 };
 
 export type Summary = {
+  accountVerified?: boolean;
+  safetyVerified?: boolean;
+  unresolvedOrders?: number;
+  reconcilingPositions?: number;
+  incomeVerified?: boolean;
+  equity?: number;
+  ledgerVerified?: boolean;
+  reconciliationVerified?: boolean;
   mode: string;
   env?: string;
   botStatus: string;
@@ -172,6 +180,11 @@ export type SignalsData = {
 };
 
 export type PositionLive = {
+  exchangeVerified?: boolean;
+  protectionVerified?: boolean;
+  adlVerified?: boolean;
+  riskUsd?: number;
+  marginType?: string;
   symbol: string;
   side: string;
   entryPrice: number;
@@ -206,6 +219,7 @@ export type PositionLive = {
 };
 
 export type PositionLiveData = {
+  verified?: boolean;
   hasPosition: boolean;
   position: PositionLive;
 };
