@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -517,16 +518,28 @@ func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (Acc
 	if err != nil {
 		return out, err
 	}
-	out.WalletBalance = ParseFloat(acct.TotalWalletBalance)
-	out.AvailableMargin = ParseFloat(acct.AvailableBalance)
-	out.UnrealizedPnL = ParseFloat(acct.TotalUnrealizedProfit)
-	out.MarginBalance = ParseFloat(acct.TotalMarginBalance)
+	for _, f := range []struct {
+		raw  string
+		dest *float64
+	}{{acct.TotalWalletBalance, &out.WalletBalance}, {acct.AvailableBalance, &out.AvailableMargin}, {acct.TotalUnrealizedProfit, &out.UnrealizedPnL}, {acct.TotalMarginBalance, &out.MarginBalance}} {
+		v, err := strconv.ParseFloat(strings.TrimSpace(f.raw), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return AccountBuckets{}, fmt.Errorf("invalid account numeric field")
+		}
+		*f.dest = v
+	}
 	rows, err := c.IncomeWindow(ctx, "", "", startTimeMs, 0)
 	if err != nil {
 		return out, err
 	}
+	if len(rows) >= 1000 {
+		return out, fmt.Errorf("income window may be truncated; reconciliation unavailable")
+	}
 	for _, rec := range rows {
-		v := ParseFloat(rec.Income)
+		v, err := strconv.ParseFloat(strings.TrimSpace(rec.Income), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return AccountBuckets{}, fmt.Errorf("invalid income amount")
+		}
 		switch rec.IncomeType {
 		case "REALIZED_PNL":
 			out.RealizedPnL += v

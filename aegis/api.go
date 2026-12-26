@@ -26,6 +26,13 @@ type AdminAuth struct {
 	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
 }
 
+func (h *AdminAuth) readCheck() error {
+	if h == nil {
+		return CheckAdminToken(adminToken(), "", "production")
+	}
+	return CheckAdminToken(adminToken(), extractBearer(h.Authorization, h.XAegisAdminToken), "production")
+}
+
 func (h *AdminAuth) check() error {
 	if h == nil {
 		return requireAdmin("", "")
@@ -68,7 +75,7 @@ type AccountHealthResponse struct {
 
 //encore:api public method=GET path=/account/health
 func (s *Service) AccountHealth(ctx context.Context, h *AdminAuth) (*AccountHealthResponse, error) {
-	if err := h.check(); err != nil {
+	if err := h.readCheck(); err != nil {
 		return nil, err
 	}
 	out := &AccountHealthResponse{
@@ -116,7 +123,10 @@ func (s *Service) botArmed() bool {
 }
 
 //encore:api public method=GET path=/status
-func (s *Service) Status(ctx context.Context) (*StatusResponse, error) {
+func (s *Service) Status(ctx context.Context, h *AdminAuth) (*StatusResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	snap := s.rt.Risk.Get()
 	env := aegisEnv()
 	if useTestnet() {
@@ -142,7 +152,10 @@ func (s *Service) Status(ctx context.Context) (*StatusResponse, error) {
 }
 
 //encore:api public method=GET path=/dashboard/summary
-func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary, error) {
+func (s *Service) DashboardSummary(ctx context.Context, h *AdminAuth) (*model.DashboardSummary, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	live := config.Live.Get()
 	now := time.Now().UTC()
 	sum := &model.DashboardSummary{
@@ -158,6 +171,9 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 		sum.Env = "demo"
 	}
 
+	if err := db.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM orders WHERE intent_state IN ('UNKNOWN','PENDING')), (SELECT COUNT(*) FROM positions WHERE UPPER(COALESCE(reconciliation_status,'')) = 'RECONCILING')`).Scan(&sum.UnresolvedOrders, &sum.ReconcilingPositions); err == nil {
+		sum.SafetyVerified = true
+	}
 	ledgerMode := "live"
 	if paperModeEnabled() && s.rt.PaperLedger() != nil {
 		pl := s.rt.PaperLedger()
@@ -169,18 +185,21 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 			sum.Ledger.FundingPaid = dbFund
 		}
 		sum.Mode = "paper"
+		sum.AccountVerified = true
+		sum.LedgerVerified = true
 		sum.Ledger = model.PnLBucket{
-			RealizedPnL: cum, FeesPaid: cumFees, FundingPaid: sum.Ledger.FundingPaid,
+			RealizedPnL: cum + cumFees, FeesPaid: cumFees, FundingPaid: sum.Ledger.FundingPaid,
 			NetPnLAfterFees: cum, TodayPnL: today, WeeklyPnL: week,
 		}
 		sum.TodayPnL = today
 		sum.WeeklyPnL = week
-		sum.RealizedPnL = cum
+		sum.RealizedPnL = cum + cumFees
 		sum.NetPnLAfterFees = cum
 		sum.FeesPaid = cumFees
 		sum.AccountBalance = live.ActiveCapitalUSD + cum
 		sum.AvailableMargin = sum.AccountBalance
 		sum.WalletBalance = sum.AccountBalance
+		sum.Equity = &sum.AccountBalance
 		sum.CurrentDrawdown = pl.MaxDrawdown()
 		ledgerMode = "paper"
 	} else {
@@ -191,10 +210,10 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 			sum.Mode = "demo"
 		}
 		sum.Ledger = model.PnLBucket{
-			RealizedPnL: cum, FeesPaid: cumFees, FundingPaid: funding,
+			RealizedPnL: cum + cumFees - funding, FeesPaid: cumFees, FundingPaid: funding,
 			NetPnLAfterFees: cum, TodayPnL: today, WeeklyPnL: week,
 		}
-		sum.RealizedPnL = cum
+		sum.RealizedPnL = cum + cumFees - funding
 		sum.NetPnLAfterFees = cum
 		sum.TodayPnL = today
 		sum.WeeklyPnL = week
@@ -210,6 +229,10 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 					UnrealizedPnL:   buckets.UnrealizedPnL,
 					WalletBalance:   buckets.WalletBalance,
 				}
+				sum.AccountVerified = true
+				sum.IncomeVerified = true
+				sum.Equity = &buckets.MarginBalance
+				sum.OpenPnL = buckets.UnrealizedPnL
 				sum.ExchangeWalletBalance = buckets.WalletBalance
 				sum.WalletBalance = buckets.WalletBalance
 				sum.AccountBalance = buckets.WalletBalance
@@ -217,22 +240,17 @@ func (s *Service) DashboardSummary(ctx context.Context) (*model.DashboardSummary
 				sum.DepositsTransfers = buckets.Transfers
 			}
 		}
-		sum.Reconciliation = model.ReconciliationDelta{
-			RealizedPnL: sum.Exchange.RealizedPnL - sum.Ledger.RealizedPnL,
-			FeesPaid:    sum.Exchange.FeesPaid - sum.Ledger.FeesPaid,
-			FundingPaid: sum.Exchange.FundingPaid - sum.Ledger.FundingPaid,
-			NetPnL:      sum.Exchange.NetPnLAfterFees - sum.Ledger.NetPnLAfterFees,
-		}
+		// The exchange income window is 30 days; the legacy ledger is cumulative
+		// and does not identify the exchange account. Never present this as reconciled.
+		sum.ReconciliationVerified = false
+
 		sum.CurrentDrawdown = s.maxDrawdown(ctx)
 	}
 
-	upnl := s.consistentUnrealized(ctx)
-	sum.UnrealizedPnL = upnl
-	sum.OpenPnL = upnl
-	sum.Ledger.UnrealizedPnL = upnl
-	if sum.Exchange.WalletBalance != 0 || sum.Exchange.UnrealizedPnL != 0 {
-		sum.Exchange.UnrealizedPnL = upnl
+	if sum.Mode == "paper" {
+		sum.OpenPnL = s.consistentUnrealized(ctx)
 	}
+	sum.UnrealizedPnL = sum.OpenPnL
 
 	if pos := s.rt.OpenPosition(); pos != nil {
 		sum.HasOpenPosition = true
@@ -325,7 +343,10 @@ type RadarResponse struct {
 }
 
 //encore:api public method=GET path=/radar
-func (s *Service) Radar(ctx context.Context) (*RadarResponse, error) {
+func (s *Service) Radar(ctx context.Context, h *AdminAuth) (*RadarResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	live := config.Live.Get()
 	out := s.rankSignals(ctx)
 	floor := float64(out.Floor) / 100
@@ -420,7 +441,10 @@ type OpenPositionsResponse struct {
 }
 
 //encore:api public method=GET path=/positions/open
-func (s *Service) OpenPositions(ctx context.Context) (*OpenPositionsResponse, error) {
+func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositionsResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	pos := s.rt.OpenPosition()
 	if pos == nil {
 		return &OpenPositionsResponse{Positions: []model.OpenPositionView{}}, nil
@@ -478,7 +502,9 @@ type ClosedTrade struct {
 }
 
 type ClosedTradesQuery struct {
-	Mode string `query:"mode"`
+	Authorization    string `header:"Authorization"`
+	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
+	Mode             string `query:"mode"`
 }
 
 type TradesResponse struct {
@@ -487,6 +513,12 @@ type TradesResponse struct {
 
 //encore:api public method=GET path=/trades/closed
 func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*TradesResponse, error) {
+	if q == nil {
+		return nil, &errs.Error{Code: errs.Unauthenticated, Message: "operator auth required"}
+	}
+	if err := CheckAdminToken(adminToken(), extractBearer(q.Authorization, q.XAegisAdminToken), "production"); err != nil {
+		return nil, err
+	}
 	mode := "live"
 	if paperModeEnabled() {
 		mode = "paper"
@@ -525,7 +557,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 			o.price, COALESCE(o.avg_price, t.entry_price)
 		FROM trades t
 		LEFT JOIN orders o ON o.id = t.entry_order_id
-		WHERE t.exit_time IS NOT NULL AND t.mode = $1
+		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
 		ORDER BY t.exit_time DESC LIMIT 100
 	`, mode)
 	if err != nil {
@@ -565,12 +597,18 @@ type PnLPointResponse struct {
 }
 
 //encore:api public method=GET path=/pnl/daily
-func (s *Service) PnLDaily(ctx context.Context) (*PnLPointResponse, error) {
+func (s *Service) PnLDaily(ctx context.Context, h *AdminAuth) (*PnLPointResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	return s.pnlSeries(ctx, "day")
 }
 
 //encore:api public method=GET path=/pnl/weekly
-func (s *Service) PnLWeekly(ctx context.Context) (*PnLPointResponse, error) {
+func (s *Service) PnLWeekly(ctx context.Context, h *AdminAuth) (*PnLPointResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	return s.pnlSeries(ctx, "week")
 }
 
@@ -613,10 +651,13 @@ type RiskEventsResponse struct {
 }
 
 //encore:api public method=GET path=/risk-events
-func (s *Service) RiskEvents(ctx context.Context) (*RiskEventsResponse, error) {
+func (s *Service) RiskEvents(ctx context.Context, h *AdminAuth) (*RiskEventsResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	rows, err := db.Query(ctx, `
 		SELECT id, timestamp, severity, type, symbol, message, action_taken, resolved
-		FROM risk_events ORDER BY created_at DESC LIMIT 50
+		FROM risk_events ORDER BY resolved ASC NULLS FIRST, created_at DESC LIMIT 100
 	`)
 	if err != nil {
 		return nil, err
@@ -723,7 +764,10 @@ type StrategyTruthResponse struct {
 }
 
 //encore:api public method=GET path=/dashboard/strategy-truth
-func (s *Service) GetStrategyTruth(ctx context.Context) (*StrategyTruthResponse, error) {
+func (s *Service) GetStrategyTruth(ctx context.Context, h *AdminAuth) (*StrategyTruthResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	out := &StrategyTruthResponse{}
 	if paperModeEnabled() && s.rt.PaperLedger() != nil {
 		wins, total, avgWin, avgLoss, sumWin, sumLossAbs, expectancy, maxDD := s.rt.PaperLedger().StrategyTruth()
@@ -837,7 +881,10 @@ type ConfigResponse struct {
 }
 
 //encore:api public method=GET path=/config/current
-func (s *Service) CurrentConfig(ctx context.Context) (*ConfigResponse, error) {
+func (s *Service) CurrentConfig(ctx context.Context, h *AdminAuth) (*ConfigResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	_ = ctx
 	live := config.Live.Get()
 	now := time.Now().UTC()
@@ -896,7 +943,7 @@ type ConfigAuditResponse struct {
 
 //encore:api public method=GET path=/config/audit
 func (s *Service) ConfigAudit(ctx context.Context, h *AdminAuth) (*ConfigAuditResponse, error) {
-	if err := h.check(); err != nil {
+	if err := h.readCheck(); err != nil {
 		return nil, err
 	}
 	var raw []byte
@@ -922,14 +969,22 @@ type UpdateConfigRequest struct {
 
 //encore:api public method=POST path=/config/update
 func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*ConfigResponse, error) {
+	if req == nil {
+		return nil, &errs.Error{Code: errs.InvalidArgument, Message: "config required"}
+	}
 	if err := requireAdmin(req.Authorization, req.XAegisAdminToken); err != nil {
 		return nil, err
 	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	if req.ActiveCapitalUsd != nil {
 		if *req.ActiveCapitalUsd <= 0 {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "activeCapitalUsd must be > 0"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET active_capital_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.ActiveCapitalUsd); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET active_capital_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.ActiveCapitalUsd); err != nil {
 			return nil, err
 		}
 	}
@@ -937,7 +992,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if *req.RiskPerTradeUsd <= 0 {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "riskPerTradeUsd must be > 0"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET risk_per_trade_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.RiskPerTradeUsd); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET risk_per_trade_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.RiskPerTradeUsd); err != nil {
 			return nil, err
 		}
 	}
@@ -949,7 +1004,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if v < 0 {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "minTradeScore must be >= 0"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET min_trade_score = $1, updated_at = NOW() WHERE id = 'default'`, v); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET min_trade_score = $1, updated_at = NOW() WHERE id = 'default'`, v); err != nil {
 			return nil, err
 		}
 	}
@@ -960,7 +1015,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if *req.MaxTradesPerDay == 0 && !useTestnet() {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxTradesPerDay must be > 0 on mainnet"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET max_trades_per_day = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxTradesPerDay); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET max_trades_per_day = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxTradesPerDay); err != nil {
 			return nil, err
 		}
 	}
@@ -968,7 +1023,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if *req.DailyHardStopUsd <= 0 {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "dailyHardStopUsd must be > 0"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET daily_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.DailyHardStopUsd); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET daily_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.DailyHardStopUsd); err != nil {
 			return nil, err
 		}
 	}
@@ -976,7 +1031,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if *req.WeeklyHardStopUsd <= 0 {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "weeklyHardStopUsd must be > 0"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET weekly_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.WeeklyHardStopUsd); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET weekly_hard_stop_usd = $1, updated_at = NOW() WHERE id = 'default'`, *req.WeeklyHardStopUsd); err != nil {
 			return nil, err
 		}
 	}
@@ -984,7 +1039,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if *req.MaxLeverage < 1 || *req.MaxLeverage > config.HardMaxLeverage {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "maxLeverage must be between 1 and 5"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET max_leverage = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxLeverage); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET max_leverage = $1, updated_at = NOW() WHERE id = 'default'`, *req.MaxLeverage); err != nil {
 			return nil, err
 		}
 	}
@@ -993,15 +1048,25 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 		if mt != config.RequiredMarginType {
 			return nil, &errs.Error{Code: errs.InvalidArgument, Message: "marginType must be ISOLATED"}
 		}
-		if _, err := db.Exec(ctx, `UPDATE bot_config SET margin_type = $1, updated_at = NOW() WHERE id = 'default'`, mt); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE bot_config SET margin_type = $1, updated_at = NOW() WHERE id = 'default'`, mt); err != nil {
 			return nil, err
 		}
+	}
+	var capital, risk, daily, weekly float64
+	if err := tx.QueryRow(ctx, `SELECT active_capital_usd,risk_per_trade_usd,daily_hard_stop_usd,weekly_hard_stop_usd FROM bot_config WHERE id='default'`).Scan(&capital, &risk, &daily, &weekly); err != nil {
+		return nil, err
+	}
+	if risk <= 0 || risk > daily || daily > weekly || weekly > capital || math.IsNaN(capital) || math.IsNaN(risk) || math.IsNaN(daily) || math.IsNaN(weekly) || math.IsInf(capital, 0) || math.IsInf(risk, 0) || math.IsInf(daily, 0) || math.IsInf(weekly, 0) {
+		return nil, &errs.Error{Code: errs.InvalidArgument, Message: "Risk limits must satisfy per-trade <= daily <= weekly <= capital"}
 	}
 	payload, err := json.Marshal(redactConfigAudit(req))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO config_versions (payload) VALUES ($1)`, payload); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO config_versions (payload) VALUES ($1)`, payload); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	if err := loadBotConfig(ctx); err != nil {
@@ -1010,7 +1075,7 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 	if config.IsCoreSwingMode() {
 		config.EnforceCoreSwingSafety()
 	}
-	return s.CurrentConfig(ctx)
+	return s.CurrentConfig(ctx, &AdminAuth{Authorization: req.Authorization, XAegisAdminToken: req.XAegisAdminToken})
 }
 
 //encore:api public method=POST path=/bot/start
@@ -1025,7 +1090,7 @@ func (s *Service) BotStart(ctx context.Context, h *AdminAuth) (*StatusResponse, 
 	if !tradingEnabled() && !paperModeEnabled() {
 		log.Printf("bot/start: scanning resumed; set AegisTradingEnabled=true to allow orders")
 	}
-	return s.Status(ctx)
+	return s.Status(ctx, h)
 }
 
 //encore:api public method=POST path=/bot/pause
@@ -1035,7 +1100,7 @@ func (s *Service) BotPause(ctx context.Context, h *AdminAuth) (*StatusResponse, 
 	}
 	s.rt.Pause(ctx)
 	_ = s.rt.Telegram.Send(ctx, "BOT_PAUSED", "operator pause")
-	return s.Status(ctx)
+	return s.Status(ctx, h)
 }
 
 //encore:api public method=POST path=/bot/kill
@@ -1046,5 +1111,5 @@ func (s *Service) BotKill(ctx context.Context, h *AdminAuth) (*StatusResponse, e
 	if err := s.rt.Kill(ctx, "manual_kill"); err != nil {
 		return nil, &errs.Error{Code: errs.Internal, Message: err.Error()}
 	}
-	return s.Status(ctx)
+	return s.Status(ctx, h)
 }

@@ -38,7 +38,10 @@ type StrategyRadarResponse struct {
 }
 
 //encore:api public method=GET path=/strategy/radar
-func (s *Service) StrategyRadar(ctx context.Context) (*StrategyRadarResponse, error) {
+func (s *Service) StrategyRadar(ctx context.Context, h *AdminAuth) (*StrategyRadarResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	out := s.rankSignals(ctx)
 	items := make([]StrategyRadarRow, 0, len(out.Universe))
 	for _, sig := range out.Universe {
@@ -55,8 +58,8 @@ func (s *Service) StrategyRadar(ctx context.Context) (*StrategyRadarResponse, er
 		})
 	}
 	return &StrategyRadarResponse{
-		Items: items, GeneratedAt: time.Now().UTC(),
-		UniverseSize: len(items), MaxOpenPositions: config.Live.Get().MaxOpenPositions,
+		Items: items, GeneratedAt: out.Heartbeat.LastScanAt,
+		UniverseSize: out.Heartbeat.UniverseSize, MaxOpenPositions: config.Live.Get().MaxOpenPositions,
 		Demo: useTestnet(),
 	}, nil
 }
@@ -93,7 +96,10 @@ func tournamentReportPaths() []string {
 }
 
 //encore:api public method=GET path=/research/tournament
-func (s *Service) ResearchTournament(ctx context.Context) (*TournamentAPIResponse, error) {
+func (s *Service) ResearchTournament(ctx context.Context, h *AdminAuth) (*TournamentAPIResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	_ = ctx
 	_ = s
 	out := &TournamentAPIResponse{Candidates: tournamentCandidateIDs}
@@ -111,12 +117,15 @@ func (s *Service) ResearchTournament(ctx context.Context) (*TournamentAPIRespons
 			continue
 		}
 		var meta struct {
-			GeneratedAt time.Time `json:"generated_at"`
+			GeneratedAt time.Time         `json:"generated_at"`
+			Candidates  []json.RawMessage `json:"candidates"`
 			Decision    struct {
 				FundingRecommendation string `json:"funding_recommendation"`
 			} `json:"decision"`
 		}
-		_ = json.Unmarshal(body, &meta)
+		if err := json.Unmarshal(body, &meta); err != nil || meta.GeneratedAt.IsZero() || len(meta.Candidates) == 0 {
+			continue
+		}
 		out.Available = true
 		out.Source = p
 		out.Report = body
@@ -152,8 +161,11 @@ type AttributionResponse struct {
 }
 
 //encore:api public method=GET path=/dashboard/attribution
-func (s *Service) DashboardAttribution(ctx context.Context) (*AttributionResponse, error) {
-	sum, err := s.DashboardSummary(ctx)
+func (s *Service) DashboardAttribution(ctx context.Context, h *AdminAuth) (*AttributionResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
+	sum, err := s.DashboardSummary(ctx, h)
 	if err != nil {
 		return nil, err
 	}
