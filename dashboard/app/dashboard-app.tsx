@@ -232,6 +232,8 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
     <nav className="nav" aria-label="Dashboard sections">
       {TABS.map(n => <Link key={n.id} href={n.href} aria-current={tab === n.id ? "page" : undefined} className={tab === n.id ? "nav-active" : ""}>{n.label}</Link>)}
     </nav>
+    <div className="actions emergency-controls"><button className="button secondary" disabled={busy} onClick={() => void action("/bot/pause", undefined, "Pause new trades? Existing positions remain open.")}>Pause new trades</button><button className="button danger" disabled={busy} onClick={() => void action("/bot/kill", undefined, `Request emergency stop and close? ${orderWarning(mode)} Verify Binance afterward.`)}>Emergency stop</button></div>
+
     {(ps === "unknown" || pos?.guardianStatus === "stop_missing" || summary?.killSwitchActive || health !== "reported-healthy") && <section className="warning" role="alert"><strong>{pos?.guardianStatus === "stop_missing" ? "Protective stop missing" : summary?.killSwitchActive ? "Trading stopped" : ps === "unknown" ? "Position not verified" : "Market feed not verified"}</strong><p>Check Binance and the Safety screen. Do not start new trades when the account or feed is uncertain.</p></section>}
     {notice && <div role="status" className="notice">{notice}</div>}
     {(data === null || failed.length > 0 || !status || !summary) && <div role="alert" className="warning">{data === null ? "Loading account and market data…" : `Some information is unavailable or stale. Do not rely on missing values. ${failed.length ? failed.length + " data sections could not be loaded." : ""}`}</div>}
@@ -375,7 +377,6 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
         {!operator && <p>Sign in as the operator to edit limits.</p>}
       </form>}
     </Card>}
-    {<div className="actions emergency-controls"><button className="button secondary" disabled={busy} onClick={() => void action("/bot/pause", undefined, "Pause new trades? Existing positions remain open.")}>Pause new trades</button><button className="button danger" disabled={busy} onClick={() => void action("/bot/kill", undefined, `Request emergency stop and close? ${orderWarning(mode)} Verify Binance afterward.`)}>Emergency stop</button></div>}
     <footer className="footer">AEGIS · Research and practice. No guarantee of profits. Missing information is never treated as zero.</footer>
   </main>;
 }
