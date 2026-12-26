@@ -100,6 +100,22 @@ $env:AEGIS_REQUIRE_API = "1"
 go test -tags=integration ./binanceex ./ledger ./guardian ./integration -count=1 -timeout 8m
 ```
 
+## Strategy tournament (research only, never trades)
+
+Holdout-clean selection on real public Binance USD-M history (data.binance.vision archive; no API keys needed):
+
+```powershell
+go run ./cmd/tournament -symbol BTCUSDT -days 730 -out backtest/reports
+```
+
+Writes `tournament_btcusdt.json`, `.md` (the $500 survival-adjusted scorecard and the 5 knockout rounds) and `_audit.json` (per-trade signal/replay audit records and event-time cashflow ledgers). In-sample selection only ever sees data before the final 15% holdout, which is evaluated once and only for frozen candidates. If nothing passes rounds 1-4, `No trade` wins and the recommendation is `DO_NOT_FUND`.
+
+Real-data integration tests (holdout isolation, ledger accounting, signal parity):
+
+```powershell
+go test -tags=integration ./backtest -count=1 -timeout 30m
+```
+
 ## Smoke test (once)
 
 1. Set `BinanceUseTestnet=true`, `AegisTradingEnabled=true`, `AegisAdminToken=<token>`, isolated 5x / $500 profile

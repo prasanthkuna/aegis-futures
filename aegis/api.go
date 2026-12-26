@@ -41,7 +41,8 @@ type StatusResponse struct {
 	Env                string `json:"env"`
 	Aggressive         bool   `json:"aggressive"`
 	LiveExecutionWired bool   `json:"liveExecutionWired"`
-	LiveOrderAttempts  uint64 `json:"liveOrderAttempts"`
+	LiveOrderAttempts  uint64    `json:"liveOrderAttempts"`
+	ADL                ADLStatus `json:"adl"`
 }
 
 type AccountHealthResponse struct {
@@ -127,6 +128,7 @@ func (s *Service) Status(ctx context.Context) (*StatusResponse, error) {
 			}
 			return s.rt.Execution.LiveOrderAttempts()
 		}(),
+		ADL: s.adlStatus(ctx),
 	}, nil
 }
 
