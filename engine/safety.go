@@ -729,7 +729,18 @@ func (rt *Runtime) StartBot(ctx context.Context) error {
 	}
 	snap := rt.Risk.Get()
 	if snap.StateMismatch {
-		return fmt.Errorf("cannot start: state mismatch")
+		if rt.OpenPosition() != nil {
+			return fmt.Errorf("cannot start: state mismatch")
+		}
+		if !config.IsPaperMode() {
+			if rt.Guardian == nil {
+				return fmt.Errorf("cannot start: state mismatch")
+			}
+			if res := rt.Guardian.Verify(ctx, nil); !res.OK {
+				return fmt.Errorf("cannot start: state mismatch (%s)", res.Details)
+			}
+		}
+		rt.Risk.SetStateMismatch(false)
 	}
 	if snap.KillSwitch {
 		if rt.Execution != nil && rt.Execution.Client != nil && !config.IsPaperMode() {
