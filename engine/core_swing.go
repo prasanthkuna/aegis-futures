@@ -21,14 +21,20 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 	live := config.Live.Get()
 	snap := rt.Risk.Get()
 	armed := snap.TradingEnabled && !snap.Paused && !snap.KillSwitch
-	canTrade := armed && snap.OpenPositions < live.MaxOpenPositions && snap.TradesToday < live.MaxTradesPerDay
+	capOpen := snap.OpenPositions < live.MaxOpenPositions
+	capDay := config.DailyTradeCapDisabled(now, live.MaxTradesPerDay) || snap.TradesToday < live.MaxTradesPerDay
+	canTrade := armed && capOpen && capDay
 	block := ""
-	if !armed {
-		block = "not_armed"
-	} else if snap.TradesToday >= live.MaxTradesPerDay {
-		block = "max_trades_day"
-	} else if snap.OpenPositions >= live.MaxOpenPositions {
+	rt.mu.RLock()
+	openNow := rt.openPos != nil
+	rt.mu.RUnlock()
+	if openNow || snap.OpenPositions >= live.MaxOpenPositions {
 		block = "in_position"
+		canTrade = false
+	} else if !armed {
+		block = "not_armed"
+	} else if !capDay {
+		block = "max_trades_day"
 	}
 	riskOK, riskReason := rt.Risk.AllowNewEntry(ctx)
 	if !riskOK {
@@ -106,15 +112,25 @@ func (rt *Runtime) publishCoreSwingRank(ctx context.Context, now time.Time, canT
 				triggeredN++
 				sig = signal.BuildCoreSwingSignal(sym, side, pb, st, canTrade, block)
 			} else {
-				sig = signal.BuildCoreSwingSignal(sym, "", spec.Playbook, st, false, "await_setup")
+				sig = signal.BuildCoreSwingSignal(sym, "", spec.Playbook, st, false, block)
+				if sig.BlockReason == "" || sig.BlockReason == "await_setup" {
+					if sig.WaitReason != "" {
+						sig.BlockReason = sig.WaitReason
+					} else {
+						sig.BlockReason = "await_setup"
+					}
+				}
 				sig.PlaybookTriggered = false
-				sig.Strength = 40
 				sig.Tier = "WAIT"
 				sig.WillFire = false
 				sig.CanExecute = false
 			}
 		} else {
-			sig = signal.BuildCoreSwingSignal(sym, "", spec.Playbook, st, false, "no_1h")
+			wait := "no_1h"
+			if block != "" {
+				wait = block
+			}
+			sig = signal.BuildCoreSwingSignal(sym, "", spec.Playbook, st, false, wait)
 			sig.PlaybookTriggered = false
 			sig.Tier = "WAIT"
 		}
@@ -134,7 +150,7 @@ func (rt *Runtime) publishCoreSwingRank(ctx context.Context, now time.Time, canT
 		Session: model.SessionCockpit{
 			Session: "CORE_1H", Floor: 0,
 			TradesToday:     rt.Risk.Get().TradesToday,
-			MaxTradesPerDay: live.MaxTradesPerDay,
+			MaxTradesPerDay: config.EffectiveMaxTradesPerDay(now),
 			MinTradesPerDay: 0,
 			TargetTrades:    live.TargetTradesPerDay,
 			ActivePlaybooks: []string{"S4_SQUEEZE_LIBERAL", "S11_EMA_TREND_STRICT"},
@@ -151,11 +167,11 @@ func (rt *Runtime) publishCoreSwingRank(ctx context.Context, now time.Time, canT
 		Heartbeat: model.EngineHeartbeat{
 			LastScanAt: now, SymbolsScanned: len(universe),
 			Candidates: triggeredN, WillFireCount: len(signals),
-			MaxStrength: 100, MarketDataHealthy: true,
+			MaxStrength: maxReadiness(universe), MarketDataHealthy: rt.marketDataHealthy(),
 			BotState: string(rt.State()), UniverseSize: len(universe),
 		},
-		Narrative: fmt.Sprintf("Core swing 1h (%s) | trades %d/%d | risk $%.2f | auto-entry on 1h close",
-			paperLiveLabel(), rt.Risk.Get().TradesToday, live.MaxTradesPerDay, live.RiskPerTradeUSD),
+		Narrative: fmt.Sprintf("Core swing 1h (%s) | trades %d/%s | risk $%.2f | auto-entry on 1h close",
+			paperLiveLabel(), rt.Risk.Get().TradesToday, tradesCapLabel(now, live.MaxTradesPerDay), live.RiskPerTradeUSD),
 	}
 	rt.mu.Lock()
 	rt.lastRank = out
@@ -169,7 +185,45 @@ func paperLiveLabel() string {
 	if config.IsPaperMode() {
 		return "paper"
 	}
+	if config.IsDemoNetwork() {
+		return "demo"
+	}
 	return "live"
+}
+
+func tradesCapLabel(now time.Time, configured int) string {
+	if config.DailyTradeCapDisabled(now, configured) {
+		return "uncapped"
+	}
+	return fmt.Sprintf("%d", configured)
+}
+
+func maxReadiness(universe []model.ProSignal) int {
+	max := 0
+	for _, s := range universe {
+		if s.Readiness > max {
+			max = s.Readiness
+		}
+		if s.Strength > max {
+			max = s.Strength
+		}
+	}
+	return max
+}
+
+func (rt *Runtime) marketDataHealthy() bool {
+	if rt == nil || rt.Hub == nil {
+		return false
+	}
+	symbols := config.CoreSwingSymbols()
+	if !config.IsCoreSwingMode() && rt.Universe != nil {
+		symbols = rt.Universe.ActiveSymbols()
+	}
+	ok := rt.Hub.DataHealthy(symbols, 45*time.Second)
+	if rt.Risk != nil {
+		rt.Risk.SetMarketHealthy(ok)
+	}
+	return ok
 }
 
 func (rt *Runtime) executeCoreSwing(ctx context.Context, symbol string) error {
@@ -253,6 +307,7 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		rt.persistControl(ctx)
 		_ = rt.Telegram.Send(ctx, "PAPER_ENTRY", fmt.Sprintf("%s %s rr%.1f stopATR%.1f $%.2f risk",
 			sig.Symbol, sig.Playbook, spec.TargetRR, spec.StopATR, riskUSD))
+		rt.recordLifecycle("entry", sig.Symbol, "info", "engine", fmt.Sprintf("paper entry %s %s", sig.Playbook, side))
 		rt.SetState(ctx, model.StateInPosition, sig.Symbol)
 		return nil
 	}
@@ -301,6 +356,10 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 	rt.persistControl(ctx)
 	_ = rt.Telegram.Send(ctx, "CORE_ENTRY", fmt.Sprintf("%s %s rr%.1f stopATR%.1f $%.2f risk",
 		sig.Symbol, sig.Playbook, spec.TargetRR, spec.StopATR, riskUSD))
+	rt.recordLifecycle("entry", sig.Symbol, "info", "engine",
+		fmt.Sprintf("entry %s %s stop=%d tp=%d", sig.Playbook, side, pos.StopOrderID, pos.TPOrderID))
+	rt.recordLifecycle("protect", sig.Symbol, "info", "execution",
+		fmt.Sprintf("stop order %d target order %d", pos.StopOrderID, pos.TPOrderID))
 	rt.SetState(ctx, model.StateInPosition, sig.Symbol)
 	return nil
 }
@@ -324,6 +383,8 @@ func (rt *Runtime) manageCoreSwingPosition(ctx context.Context, pos *guardian.In
 		Pos: pos, Mark: st.LastPrice, ATR: atr, RiskUSD: riskUSD,
 		StaleHrs: exit.HoldHours(pos),
 	})
+	rt.setOpenPos(pos)
+	rt.persistPosition(ctx, pos)
 	if !ok {
 		return
 	}
@@ -340,6 +401,7 @@ func (rt *Runtime) manageCoreSwingPosition(ctx context.Context, pos *guardian.In
 			rt.setOpenPos(pos)
 			return
 		}
+		rt.recordLifecycle("exit", pos.Symbol, "info", "engine", act.Reason)
 		_ = rt.Telegram.Send(ctx, "CORE_EXIT_"+act.Reason, pos.Symbol)
 	}
 }
@@ -356,6 +418,7 @@ func (rt *Runtime) closePaperCoreSwing(ctx context.Context, pos *guardian.Intern
 	rt.setOpenPos(nil)
 	rt.persistControl(ctx)
 	rt.SetState(ctx, model.StateScanning, act.Reason)
+	rt.recordLifecycle("exit", pos.Symbol, "info", "engine", act.Reason)
 	_ = rt.Telegram.Send(ctx, "PAPER_EXIT_"+act.Reason,
 		fmt.Sprintf("%s net $%.2f (%.2fR) fees $%.2f", pos.Symbol, t.NetPnL, t.RMultiple, t.Fees))
 }

@@ -8,7 +8,8 @@ export type TradingMode = "practice" | "demo" | "real" | "unknown";
 export function tradingMode(status?: BotStatus, summary?: Summary): TradingMode {
   if (!status || !summary) return "unknown";
   if (status.paperMode === true && summary.mode === "paper") return "practice";
-  if (status.paperMode === false && summary.mode === "live") return summary.testnet === true ? "demo" : summary.testnet === false ? "real" : "unknown";
+  if (summary.mode === "demo" || (status.testnet === true && summary.testnet === true && status.paperMode !== true)) return "demo";
+  if (status.paperMode === false && (summary.mode === "live" || summary.mode === "real") && summary.testnet === false) return "real";
   return "unknown";
 }
 export function positionState(pos?: Result<PositionLiveData>, now = Date.now()): "unknown" | "none" | "open" {

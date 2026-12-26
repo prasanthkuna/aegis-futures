@@ -203,9 +203,9 @@ func (e *Engine) AllowNewEntry(ctx context.Context) (bool, string) {
 	}
 	cfg := config.Live.Get()
 	if s.OpenPositions >= cfg.MaxOpenPositions {
-		return false, "max_positions"
+		return false, "in_position"
 	}
-	if s.TradesToday >= cfg.MaxTradesPerDay {
+	if !config.DailyTradeCapDisabled(time.Now().UTC(), cfg.MaxTradesPerDay) && s.TradesToday >= cfg.MaxTradesPerDay {
 		return false, "max_trades_per_day"
 	}
 	if s.DailyPnL <= -cfg.DailyHardStopUSD {

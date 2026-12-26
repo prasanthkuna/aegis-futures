@@ -33,6 +33,8 @@ type SymbolState struct {
 	FundingRate       float64
 	TakerBuySellRatio float64
 	LongShortRatio    float64
+	LastQuoteAt       time.Time
+	LastKlineAt       time.Time
 }
 
 type lockedSymbol struct {
@@ -79,6 +81,11 @@ func (h *Hub) OnAggTrade(t binanceex.AggTrade) {
 		ls.st.TakerSellVol += t.Quantity * t.Price
 	}
 	ls.st.FlowUpdated = t.EventTime
+	if !t.EventTime.IsZero() {
+		ls.st.LastQuoteAt = t.EventTime
+	} else {
+		ls.st.LastQuoteAt = time.Now().UTC()
+	}
 	if t.Symbol == "BTCUSDT" {
 		h.appendBTC(t.Price)
 	}
@@ -103,6 +110,7 @@ func (h *Hub) OnBookTicker(b binanceex.BookTicker) {
 		ls.st.SpreadBps = (b.AskPrice - b.BidPrice) / mid * 10000
 		ls.st.LastPrice = mid
 	}
+	ls.st.LastQuoteAt = time.Now().UTC()
 }
 
 func (h *Hub) OnKline(k binanceex.Kline) {
@@ -135,15 +143,19 @@ func (h *Hub) OnKline(k binanceex.Kline) {
 	if len(ls.st.Candles5m) > max {
 		ls.st.Candles5m = ls.st.Candles5m[len(ls.st.Candles5m)-max:]
 	}
+	if !k.CloseTime.IsZero() {
+		ls.st.LastKlineAt = k.CloseTime
+	} else {
+		ls.st.LastKlineAt = time.Now().UTC()
+	}
+	if ls.st.LastQuoteAt.IsZero() {
+		ls.st.LastQuoteAt = ls.st.LastKlineAt
+	}
 }
 
 func isCoreSymbol(symbol string) bool {
-	for _, s := range config.AlwaysInclude {
-		if s == symbol {
-			return true
-		}
-	}
-	return false
+	_, ok := config.CoreSwingSpecFor(symbol)
+	return ok
 }
 
 // SeedCandles5m replaces 5m history (REST bootstrap).
@@ -166,6 +178,9 @@ func (h *Hub) SeedCandles5m(symbol string, bars []binanceex.KlineBar) {
 		out = out[len(out)-max:]
 	}
 	ls.st.Candles5m = out
+	if n := len(out); n > 0 && !out[n-1].CloseTime.IsZero() {
+		ls.st.LastKlineAt = out[n-1].CloseTime
+	}
 }
 
 // Candles1h returns resampled 1h bars and the latest 1h close time.
@@ -201,6 +216,7 @@ func (h *Hub) SetMarketSnapshot(symbol string, price, quoteVol float64) {
 		if ls.st.Bid <= 0 || ls.st.Ask <= 0 {
 			ls.st.Bid, ls.st.Ask = price, price
 		}
+		ls.st.LastQuoteAt = time.Now().UTC()
 	}
 	ls.mu.Unlock()
 }
@@ -243,6 +259,40 @@ func (h *Hub) ResetFlowOlderThan(cutoff time.Time) {
 		}
 		ls.mu.Unlock()
 	}
+}
+
+const defaultQuoteStaleAfter = 45 * time.Second
+
+// DataHealthy reports whether incoming quotes for the active symbols are fresh.
+// A symbol is healthy when it has a last price and a quote newer than maxAge.
+func (h *Hub) DataHealthy(symbols []string, maxAge time.Duration) bool {
+	if h == nil || len(symbols) == 0 {
+		return false
+	}
+	if maxAge <= 0 {
+		maxAge = defaultQuoteStaleAfter
+	}
+	now := time.Now().UTC()
+	fresh := 0
+	for _, sym := range symbols {
+		st, ok := h.Snapshot(sym)
+		if !ok || st.LastPrice <= 0 {
+			continue
+		}
+		ts := st.LastQuoteAt
+		if ts.IsZero() {
+			ts = st.LastKlineAt
+		}
+		if ts.IsZero() || now.Sub(ts) > maxAge {
+			continue
+		}
+		fresh++
+	}
+	need := len(symbols)
+	if need > 3 {
+		need = (len(symbols) + 1) / 2
+	}
+	return fresh >= need
 }
 
 func (h *Hub) ListTracked() []string {

@@ -1,7 +1,27 @@
+export type PnLBucket = {
+  realizedPnl: number;
+  feesPaid: number;
+  fundingPaid: number;
+  netPnlAfterFees: number;
+  todayPnl: number;
+  weeklyPnl: number;
+  unrealizedPnl: number;
+  walletBalance?: number;
+};
+
+export type ReconciliationDelta = {
+  realizedPnl: number;
+  feesPaid: number;
+  fundingPaid: number;
+  netPnl: number;
+};
+
 export type Summary = {
   mode: string;
+  env?: string;
   botStatus: string;
   activeCapitalUsd: number;
+  allocatedStrategyCapital?: number;
   accountBalance: number;
   availableMargin: number;
   openPnl: number;
@@ -13,6 +33,7 @@ export type Summary = {
   fundingPaid: number;
   depositsTransfers?: number;
   walletBalance?: number;
+  exchangeWalletBalance?: number;
   unrealizedPnl?: number;
   currentDrawdown: number;
   killSwitchActive: boolean;
@@ -20,6 +41,9 @@ export type Summary = {
   hasOpenPosition: boolean;
   tradingEnabled: boolean;
   testnet: boolean;
+  exchange?: PnLBucket;
+  ledger?: PnLBucket;
+  reconciliation?: ReconciliationDelta;
 };
 
 export type ScoreComponents = {
@@ -42,6 +66,14 @@ export type RadarRegime = {
   btcChange5mPct: number;
 };
 
+export type RuleCheck = {
+  name: string;
+  pass: boolean;
+  value: number;
+  target: number;
+  detail: string;
+};
+
 export type ProSignal = {
   rank: number;
   symbol: string;
@@ -60,6 +92,11 @@ export type ProSignal = {
   gapToFloor: number;
   playbookTriggered: boolean;
   weakestLink: string;
+  cohort?: string;
+  readiness?: number;
+  ruleChecks?: RuleCheck[];
+  nextBarCheck?: string;
+  waitReason?: string;
   components: ScoreComponents;
   extra: {
     vwapDevPct: number;
@@ -94,6 +131,8 @@ export type SignalFeedEvent = {
   strength?: number;
   playbook?: string;
   message: string;
+  level?: string;
+  source?: string;
 };
 
 export type PlaybookStat = {
@@ -158,6 +197,12 @@ export type PositionLive = {
   clientOrderId?: string;
   stopOrderId?: number;
   tpOrderId?: number;
+  targetOrderId?: number;
+  currentR?: number;
+  heldSeconds?: number;
+  maxHoldSeconds?: number;
+  adlQuantile?: number;
+  thesis?: string;
 };
 
 export type PositionLiveData = {
@@ -182,6 +227,11 @@ export type ClosedTrade = {
   exitReason: string;
   tradeScore: number;
   session?: string;
+  playbook?: string;
+  mode?: string;
+  holdSeconds?: number;
+  slippage?: number;
+  cohort?: string;
 };
 
 export type RiskEvent = {
@@ -193,6 +243,8 @@ export type RiskEvent = {
   message: string;
   actionTaken?: string;
   resolved: boolean;
+  count?: number;
+  title?: string;
 };
 
 export type BotConfig = {
@@ -205,6 +257,11 @@ export type BotConfig = {
   dailyHardStopUsd: number;
   weeklyHardStopUsd: number;
   minTradeScore: number;
+  dailyTradeCapActive?: boolean;
+  demoSoakUntil?: string;
+  tradingMode?: string;
+  testnet?: boolean;
+  configuredMaxTradesPerDay?: number;
 };
 
 export type StrategyTruth = {
@@ -229,4 +286,110 @@ export type BotStatus = {
   liveExecutionWired?: boolean;
   liveOrderAttempts?: number;
   testnet?: boolean;
+  env?: string;
 };
+
+export type StrategyRadarRow = {
+  symbol: string;
+  playbook: string;
+  cohort: string;
+  side: string;
+  readiness: number;
+  ruleChecks: RuleCheck[];
+  quoteVolume24h: number;
+  spreadBps: number;
+  atr: number;
+  blockReason: string;
+  waitReason: string;
+  nextBarCheck: string;
+  price: number;
+  triggered: boolean;
+};
+
+export type StrategyRadarData = {
+  items: StrategyRadarRow[];
+  generatedAt: string;
+  universeSize: number;
+  maxOpenPositions: number;
+  demo: boolean;
+};
+
+export type TournamentScorecard = {
+  start_balance?: number;
+  conservative_growth_30d_pct?: number;
+  median_30d_balance?: number;
+  p05_ending_balance?: number;
+  worst_rolling_30d_balance?: number;
+  freq_reach_1000_before_250?: number;
+  freq_lose_half_bankroll?: number;
+  worst_drawdown_pct?: number;
+  trade_count?: number;
+  net_profit_per_trade?: number;
+  expectancy_ci_low?: number;
+  expectancy_ci_high?: number;
+  deflated_sharpe?: number;
+};
+
+export type TournamentRound = {
+  round: number;
+  name: string;
+  status: string;
+  note?: string;
+};
+
+export type TournamentCandidate = {
+  spec: { id: string; name?: string };
+  scorecard: TournamentScorecard;
+  rounds: TournamentRound[];
+  holdout?: { status?: string; scorecard?: TournamentScorecard };
+};
+
+export type TournamentReport = {
+  generated_at?: string;
+  candidates?: TournamentCandidate[];
+  exit_comparisons?: {
+    candidate: string;
+    fixed_tp_trades: number;
+    fixed_tp_mean_return: number;
+    trend_trades: number;
+    trend_mean_return: number;
+    chosen: string;
+  }[];
+  decision?: {
+    winner?: string;
+    funding_recommendation?: string;
+    rationale?: string;
+  };
+};
+
+export type TournamentAPI = {
+  available: boolean;
+  reason?: string;
+  source?: string;
+  report?: TournamentReport;
+  candidates: string[];
+  decision?: string;
+  generatedAt?: string;
+};
+
+export type CohortRollup = {
+  cohort: string;
+  trades: number;
+  wins: number;
+  netPnl: number;
+  fees: number;
+  funding: number;
+  grossPnl: number;
+  avgR: number;
+};
+
+export type AttributionData = {
+  mode: string;
+  coreValidated: CohortRollup;
+  demoSoak: CohortRollup;
+  ledger: PnLBucket;
+  exchange: PnLBucket;
+  reconciliation: ReconciliationDelta;
+};
+
+export type DashboardTab = "overview" | "strategy" | "scorecard" | "position" | "history" | "safety" | "settings";

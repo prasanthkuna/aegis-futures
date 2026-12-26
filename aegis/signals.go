@@ -55,7 +55,7 @@ func proSignalToSnapshot(sig model.ProSignal, floor int, openN, maxOpen int, inP
 		Price: sig.Price, SpreadBps: sig.SpreadBps, VolumeSurge: sig.Components.Volume,
 		CVDState: sig.Extra.CVDState, TakerFlow: sig.Extra.TakerFlow,
 		OIFundingContext: oiFundingContext(sig.Extra.FaTilt / 100),
-		CoinGlassScore: sig.Extra.FaTilt / 100, SessionScore: sig.Components.Session,
+		CoinGlassScore:   sig.Extra.FaTilt / 100, SessionScore: sig.Components.Session,
 		TradeScore: score, Decision: dec, Reason: reason, UpdatedAt: sig.UpdatedAt,
 		GapToTrade: gap, WeakestLink: sig.WeakestLink,
 		Tier: tier, SideHint: string(sig.Side),
@@ -232,7 +232,7 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 	if pos.RemainingQty > 0 {
 		qty = pos.RemainingQty
 	}
-	upnl := unrealizedPnL(pos.Side, pos.EntryPrice, mark, qty)
+	upnl := s.consistentUnrealized(ctx)
 	riskUSD := pos.RiskUSD
 	if riskUSD <= 0 {
 		riskUSD = live.RiskPerTradeUSD
@@ -250,6 +250,42 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 		guard = "paper"
 	} else if !pos.HasStop {
 		guard = "stop_missing"
+	}
+	liq := 0.0
+	adlQ := 0
+	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
+		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
+			for _, r := range risks {
+				if r.Symbol == pos.Symbol {
+					liq = parseFloat(r.LiquidationPrice)
+					if mp := parseFloat(r.MarkPrice); mp > 0 {
+						mark = mp
+					}
+				}
+			}
+		}
+	}
+	adl := s.adlStatus(ctx)
+	if adl.Available {
+		sideKey := "LONG"
+		if pos.Side == model.SideShort {
+			sideKey = "SHORT"
+		}
+		if q, ok := adl.Quantiles[pos.Symbol]; ok {
+			if v, ok := q[sideKey]; ok {
+				adlQ = v
+			} else if v, ok := q["BOTH"]; ok {
+				adlQ = v
+			}
+		}
+	}
+	maxHold := int64(config.CoreSwingMaxHoldHrs * 3600)
+	if pos.MaxHoldHours > 0 {
+		maxHold = int64(pos.MaxHoldHours * 3600)
+	}
+	thesis := pos.Playbook
+	if spec, ok := config.CoreSwingSpecFor(pos.Symbol); ok {
+		thesis = spec.Playbook
 	}
 	var rules []string
 	if config.IsCoreSwingMode() {
@@ -279,6 +315,10 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 			Playbook: pos.Playbook, StrengthAtEntry: pos.StrengthAtEntry,
 			ExitPhase: pos.ExitPhase, PeakR: pos.PeakR, RulesArmed: rules,
 			PartialPct: pos.PartialPct, GuardianStatus: guard, Paper: pos.Paper,
+			LiquidationPrice: liq, ClientOrderID: pos.EntryClientOrderID,
+			StopOrderID: pos.StopOrderID, TargetOrderID: pos.TPOrderID, TPOrderID: pos.TPOrderID,
+			CurrentR: rMult, HeldSeconds: hold, MaxHoldSeconds: maxHold,
+			ADLQuantile: adlQ, Thesis: thesis,
 		},
 	}, nil
 }

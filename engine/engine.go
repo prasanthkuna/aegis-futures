@@ -34,20 +34,23 @@ type Runtime struct {
 	CoinGlass *coinglass.Client
 	Binance   *binanceex.Client
 
-	mu            sync.RWMutex
-	state         model.BotState
-	runID         int64
-	openPos       *guardian.InternalPosition
-	entryInFlight int
-	entryEpoch    uint64
-	lastWSHealthy time.Time
-	cgScores      map[string]float64
-	exitMgr       *exit.Manager
-	lastRank      signal.RankOutput
-	feed          []model.SignalFeedEvent
-	feedMu        sync.RWMutex
-	last1hClose   map[string]time.Time
-	paper         *PaperLedger
+	mu              sync.RWMutex
+	state           model.BotState
+	runID           int64
+	openPos         *guardian.InternalPosition
+	entryInFlight   int
+	entryEpoch      uint64
+	lastWSHealthy   time.Time
+	cgScores        map[string]float64
+	exitMgr         *exit.Manager
+	lastRank        signal.RankOutput
+	feed            []model.SignalFeedEvent
+	feedMu          sync.RWMutex
+	last1hClose     map[string]time.Time
+	paper           *PaperLedger
+	lastSubscribed  []string
+	lastScanFeedAt  time.Time
+	lastScanFeedKey string
 
 	// OnUniverseChanged is called after universe refresh (e.g. resubscribe WS).
 	OnUniverseChanged func(symbols []string)
@@ -126,6 +129,9 @@ func (rt *Runtime) SetState(ctx context.Context, next model.BotState, reason str
 	if rt.Ledger != nil && prev != next {
 		_ = rt.Ledger.LogState(ctx, runID, string(prev), string(next), reason)
 	}
+	if prev != next {
+		rt.recordLifecycle("state", "", "info", "engine", fmt.Sprintf("%s → %s (%s)", prev, next, reason))
+	}
 }
 
 func (rt *Runtime) Start(ctx context.Context) {
@@ -196,11 +202,11 @@ func (rt *Runtime) refreshUniverse(ctx context.Context) {
 	}
 	if config.IsCoreSwingMode() {
 		rt.Universe.SetCoreOnly(true)
-		rt.Risk.SetMarketHealthy(true)
-		rt.lastWSHealthy = time.Now()
-		if rt.OnUniverseChanged != nil {
-			rt.OnUniverseChanged(rt.Universe.ActiveSymbols())
+		healthy := rt.marketDataHealthy()
+		if healthy {
+			rt.lastWSHealthy = time.Now()
 		}
+		rt.resubscribeIfChanged(rt.Universe.ActiveSymbols())
 		return
 	}
 	_, err := rt.Universe.Refresh(ctx)
@@ -209,10 +215,42 @@ func (rt *Runtime) refreshUniverse(ctx context.Context) {
 		rt.Risk.SetMarketHealthy(false)
 		return
 	}
-	rt.Risk.SetMarketHealthy(true)
-	rt.lastWSHealthy = time.Now()
+	healthy := rt.marketDataHealthy()
+	if healthy {
+		rt.lastWSHealthy = time.Now()
+	}
+	rt.resubscribeIfChanged(rt.Universe.ActiveSymbols())
+}
+
+func sameSymbolSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]int, len(a))
+	for _, s := range a {
+		seen[s]++
+	}
+	for _, s := range b {
+		if seen[s] == 0 {
+			return false
+		}
+		seen[s]--
+	}
+	return true
+}
+
+func (rt *Runtime) resubscribeIfChanged(symbols []string) {
+	rt.mu.Lock()
+	unchanged := sameSymbolSet(rt.lastSubscribed, symbols)
+	if !unchanged {
+		rt.lastSubscribed = append([]string(nil), symbols...)
+	}
+	rt.mu.Unlock()
+	if unchanged {
+		return
+	}
 	if rt.OnUniverseChanged != nil {
-		rt.OnUniverseChanged(rt.Universe.ActiveSymbols())
+		rt.OnUniverseChanged(symbols)
 	}
 }
 
@@ -292,6 +330,7 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				}
 				_ = rt.Ledger.InsertRiskEvent(ctx, "critical", "guardian", sym, res.Details, res.Action)
 				_ = rt.Telegram.Send(ctx, "GUARDIAN_"+res.Action, res.Details)
+				rt.recordLifecycle("guardian", sym, "error", "guardian", res.Details+" / "+res.Action)
 				rt.Risk.SetStateMismatch(true)
 				if res.Action == "reconcile_close" && pos != nil {
 					rt.clearIfFlat(ctx, pos, pos.EntryPrice, 0, "exchange_flat")
@@ -308,6 +347,8 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				rt.Risk.Kill()
 				rt.persistControl(ctx)
 				rt.SetState(ctx, model.StateKillSwitch, res.Details)
+			} else if res.OK && rt.Ledger != nil {
+				_ = rt.Ledger.ResolveRiskEvents(ctx, "guardian", "")
 			} else if rt.Risk.Get().StateMismatch && (pos == nil || res.OK) {
 				// leave mismatch until operator start after flat confirm
 			}
@@ -363,7 +404,8 @@ func (rt *Runtime) RankSignalsAt(now time.Time) signal.RankOutput {
 	snap := rt.Risk.Get()
 	live := config.Live.Get()
 	armed := snap.TradingEnabled && !snap.Paused && !snap.KillSwitch
-	canTrade := armed && snap.OpenPositions < live.MaxOpenPositions && snap.TradesToday < live.MaxTradesPerDay
+	capDay := config.DailyTradeCapDisabled(now, live.MaxTradesPerDay) || snap.TradesToday < live.MaxTradesPerDay
+	canTrade := armed && snap.OpenPositions < live.MaxOpenPositions && capDay
 	minTrades := live.MinTradesPerDay
 	if minTrades <= 0 {
 		minTrades = config.MinTradesPerDay

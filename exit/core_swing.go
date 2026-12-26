@@ -20,6 +20,9 @@ func EvaluateCoreSwing(in TickInput) (Action, bool) {
 		maxHrs = config.CoreSwingMaxHoldHrs
 	}
 	r := rMultiple(in.Pos, in.Mark, in.RiskUSD)
+	if r > in.Pos.PeakR {
+		in.Pos.PeakR = r
+	}
 
 	if r >= rr {
 		return Action{ClosePct: 1, Reason: "core_tp_rr", Phase: "EXIT"}, true
