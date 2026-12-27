@@ -206,7 +206,11 @@ func (c *Client) do(ctx context.Context, method, path string, signed bool, param
 	if method == http.MethodGet && signed && cacheableSignedGET(path) {
 		cacheKey = path + "?" + CanonicalQuery(params)
 		return c.cache.do(ctx, cacheKey, func() ([]byte, error) {
-			return c.doOnce(ctx, method, path, signed, params)
+			// Finish the exchange read even if the first waiter times out, so a
+			// short dashboard deadline cannot cancel a shared guardian fetch.
+			fctx, cancel := context.WithTimeout(context.Background(), defaultReadWait)
+			defer cancel()
+			return c.doOnce(fctx, method, path, signed, params)
 		})
 	}
 	body, err := c.doOnce(ctx, method, path, signed, params)

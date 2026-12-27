@@ -64,6 +64,23 @@ func (c *readCache) invalidate() {
 	c.mu.Unlock()
 }
 
+func waitInflight(ctx context.Context, call *inflightCall) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
+		}
+		out := make([]byte, len(call.body))
+		copy(out, call.body)
+		return out, nil
+	}
+}
+
 func (c *readCache) do(ctx context.Context, key string, fetch func() ([]byte, error)) ([]byte, error) {
 	if body, ok := c.get(key); ok {
 		return body, nil
@@ -71,35 +88,22 @@ func (c *readCache) do(ctx context.Context, key string, fetch func() ([]byte, er
 	c.mu.Lock()
 	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-call.done:
-			if call.err != nil {
-				return nil, call.err
-			}
-			out := make([]byte, len(call.body))
-			copy(out, call.body)
-			return out, nil
-		}
+		return waitInflight(ctx, call)
 	}
 	call := &inflightCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.mu.Unlock()
 
-	body, err := fetch()
-	call.body, call.err = body, err
-	if err == nil {
-		c.put(key, body)
-	}
-	c.mu.Lock()
-	delete(c.inflight, key)
-	c.mu.Unlock()
-	close(call.done)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, len(body))
-	copy(out, body)
-	return out, nil
+	go func() {
+		body, err := fetch()
+		call.body, call.err = body, err
+		if err == nil {
+			c.put(key, body)
+		}
+		c.mu.Lock()
+		delete(c.inflight, key)
+		c.mu.Unlock()
+		close(call.done)
+	}()
+	return waitInflight(ctx, call)
 }

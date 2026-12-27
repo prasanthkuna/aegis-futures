@@ -136,7 +136,15 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
 	}
 	live := nonZeroPositions(risks)
-	orders, err := g.Client.OpenOrdersAndAlgo(ctx, "")
+	// Account-wide openOrders/openAlgoOrders cost weight 40 each. When a
+	// position is already known, symbol-scoped reads are weight 1 and still
+	// prove the protective stop. Flat checks keep the account-wide book so a
+	// naked owned position cannot hide on another symbol.
+	orderSymbol := ""
+	if pos != nil {
+		orderSymbol = pos.Symbol
+	}
+	orders, err := g.Client.OpenOrdersAndAlgo(ctx, orderSymbol)
 	if err != nil {
 		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
 	}

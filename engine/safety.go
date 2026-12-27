@@ -743,6 +743,20 @@ func (rt *Runtime) Pause(ctx context.Context) {
 	rt.SetState(ctx, model.StatePaused, "manual_pause")
 }
 
+const startVerifyTimeout = 12 * time.Second
+
+func (rt *Runtime) verifyExchangeState(ctx context.Context, pos *guardian.InternalPosition) guardian.CheckResult {
+	if config.IsPaperMode() {
+		return guardian.CheckResult{OK: true, Details: "paper_simulated"}
+	}
+	if rt.Guardian == nil {
+		return guardian.CheckResult{OK: false, Details: "guardian unavailable", Action: "pause"}
+	}
+	vctx, cancel := context.WithTimeout(ctx, startVerifyTimeout)
+	defer cancel()
+	return rt.Guardian.Verify(vctx, pos)
+}
+
 func (rt *Runtime) StartBot(ctx context.Context) error {
 	if !rt.Risk.Get().StartupReady {
 		if err := rt.ReconcileStartup(ctx); err != nil {
@@ -750,29 +764,20 @@ func (rt *Runtime) StartBot(ctx context.Context) error {
 		}
 	}
 	snap := rt.Risk.Get()
+	pos := rt.OpenPosition()
 	if snap.StateMismatch {
-		if rt.OpenPosition() != nil {
-			return fmt.Errorf("cannot start: state mismatch")
-		}
-		if !config.IsPaperMode() {
-			if rt.Guardian == nil {
-				return fmt.Errorf("cannot start: state mismatch")
-			}
-			if res := rt.Guardian.Verify(ctx, nil); !res.OK {
-				return fmt.Errorf("cannot start: state mismatch (%s)", res.Details)
-			}
+		// Persisted mismatch is cleared only after the exchange confirms the
+		// current book: a matching protected position, or a verified flat account.
+		res := rt.verifyExchangeState(ctx, pos)
+		if !res.OK {
+			return fmt.Errorf("cannot start: state mismatch (%s)", res.Details)
 		}
 		rt.Risk.SetStateMismatch(false)
+		rt.persistControl(ctx)
 	}
 	if snap.KillSwitch {
-		pos := rt.OpenPosition()
 		if !config.IsPaperMode() {
-			if rt.Guardian == nil {
-				return fmt.Errorf("cannot clear kill switch: guardian unavailable")
-			}
-			vctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			res := rt.Guardian.Verify(vctx, pos)
-			cancel()
+			res := rt.verifyExchangeState(ctx, pos)
 			if !res.OK {
 				return fmt.Errorf("cannot clear kill switch until the exchange position is verified: %s", res.Details)
 			}

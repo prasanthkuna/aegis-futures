@@ -323,7 +323,7 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 			} else {
 				rt.Risk.SetOpenPositions(0)
 			}
-			vctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			vctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			res := rt.Guardian.Verify(vctx, posCopy)
 			cancel()
 			if !res.OK {
