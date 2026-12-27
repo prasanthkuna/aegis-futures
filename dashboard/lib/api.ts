@@ -50,7 +50,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       ...init?.headers,
     },
     cache: "no-store",
-    signal: init?.signal ?? AbortSignal.timeout(15000),
+    signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000),
   });
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;

@@ -21,13 +21,8 @@ async function proxy(req: NextRequest, path: string[]): Promise<NextResponse> {
   const cookie = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
   const authed = sessionCookieValid(cookie);
 
-  if (mutation) {
-    if (!authConfigured()) {
-      return NextResponse.json({ error: "operator auth misconfigured" }, { status: 401 });
-    }
-    if (!requestIsSameOrigin(req) || !authed) {
-      return NextResponse.json({ error: "unauthenticated mutation" }, { status: 401 });
-    }
+  if (!authConfigured() || !authed || (mutation && !requestIsSameOrigin(req))) {
+    return NextResponse.json({ error: "Operator sign-in required" }, { status: 401, headers: {"Cache-Control": "no-store"} });
   }
 
   const target = `${API_BASE.replace(/\/$/, "")}/${path.join("/")}${req.nextUrl.search}`;
@@ -45,16 +40,19 @@ async function proxy(req: NextRequest, path: string[]): Promise<NextResponse> {
     method: req.method,
     headers,
     cache: "no-store",
+    signal: AbortSignal.timeout(12000),
   };
   if (mutation) {
     init.body = await req.text();
   }
 
-  const upstream = await fetch(target, init);
+  let upstream: Response;
+  try { upstream = await fetch(target, init); } catch { return NextResponse.json({error:"Exchange service unavailable"}, {status:503}); }
   const body = await upstream.arrayBuffer();
   return new NextResponse(body, {
     status: upstream.status,
     headers: {
+      "Cache-Control": "private, no-store",
       "Content-Type": upstream.headers.get("content-type") ?? "application/json",
     },
   });

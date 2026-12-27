@@ -3,6 +3,9 @@ package aegis
 import (
 	"context"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"encore.app/config"
@@ -102,8 +105,22 @@ type SignalsResponse struct {
 }
 
 //encore:api public method=GET path=/signals
-func (s *Service) Signals(ctx context.Context) (*SignalsResponse, error) {
+func (s *Service) Signals(ctx context.Context, h *AdminAuth) (*SignalsResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	out := s.rankSignals(ctx)
+	hb := out.Heartbeat
+	hb.BotState = string(s.rt.State())
+	hb.MarketDataHealthy = s.rt.LastRank().Heartbeat.MarketDataHealthy
+	if !hb.LastScanAt.IsZero() && time.Since(hb.LastScanAt) > 15*time.Second {
+		hb.ScanStalled = true
+	}
+	if snap := s.rt.Risk.Get(); snap.KillSwitch {
+		hb.BotState = "KILL_SWITCH"
+	} else if snap.Paused && hb.BotState == "SCANNING" {
+		hb.BotState = "PAUSED"
+	}
 	resp := &SignalsResponse{
 		Universe:  out.Universe,
 		Signals:   out.Signals,
@@ -111,7 +128,7 @@ func (s *Service) Signals(ctx context.Context) (*SignalsResponse, error) {
 		Session:   out.Session,
 		Floor:     out.Floor,
 		Regime:    out.Regime,
-		Heartbeat: out.Heartbeat,
+		Heartbeat: hb,
 		Narrative: out.Narrative,
 	}
 	if resp.Universe == nil {
@@ -128,7 +145,10 @@ func (s *Service) Signals(ctx context.Context) (*SignalsResponse, error) {
 }
 
 //encore:api public method=GET path=/signals/session
-func (s *Service) SignalsSession(ctx context.Context) (*model.SessionCockpit, error) {
+func (s *Service) SignalsSession(ctx context.Context, h *AdminAuth) (*model.SessionCockpit, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	out := s.rankSignals(ctx)
 	sess := out.Session
 	s.applySessionFlags(&sess, out.Regime)
@@ -140,7 +160,10 @@ type FeedResponse struct {
 }
 
 //encore:api public method=GET path=/signals/feed
-func (s *Service) SignalsFeed(ctx context.Context) (*FeedResponse, error) {
+func (s *Service) SignalsFeed(ctx context.Context, h *AdminAuth) (*FeedResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	events := s.rt.FeedEvents()
 	if events == nil {
 		events = []model.SignalFeedEvent{}
@@ -153,7 +176,10 @@ type PlaybookStatsResponse struct {
 }
 
 //encore:api public method=GET path=/analytics/playbooks
-func (s *Service) PlaybookStats(ctx context.Context) (*PlaybookStatsResponse, error) {
+func (s *Service) PlaybookStats(ctx context.Context, h *AdminAuth) (*PlaybookStatsResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	rows, err := db.Query(ctx, `
 		SELECT COALESCE(NULLIF(entry_reason,''), 'UNKNOWN') AS pb,
 		       COUNT(*)::int,
@@ -215,15 +241,42 @@ func (s *Service) Execute(ctx context.Context, req *ExecuteRequest) (*ExecuteRes
 }
 
 type PositionLiveResponse struct {
+	Verified    bool               `json:"verified"`
 	HasPosition bool               `json:"hasPosition"`
 	Position    model.PositionLive `json:"position"`
 }
 
 //encore:api public method=GET path=/position/live
-func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, error) {
+func (s *Service) PositionLive(ctx context.Context, h *AdminAuth) (*PositionLiveResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	pos := s.rt.OpenPosition()
+	// A local nil pointer is not proof that the account is flat.
 	if pos == nil {
-		return &PositionLiveResponse{HasPosition: false}, nil
+		if paperModeEnabled() {
+			return &PositionLiveResponse{Verified: true, HasPosition: false}, nil
+		}
+		if s.rt.Execution == nil || s.rt.Execution.Client == nil || !s.rt.Execution.Client.HasCredentials() {
+			return nil, &errs.Error{Code: errs.Unavailable, Message: "Position could not be verified"}
+		}
+		risks, err := s.rt.Execution.Client.PositionRisk(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range risks {
+			amount, e := strconv.ParseFloat(r.PositionAmt, 64)
+			if e != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+				return nil, &errs.Error{Code: errs.Unavailable, Message: "Invalid exchange position amount"}
+			}
+			if amount != 0 {
+				return nil, &errs.Error{Code: errs.FailedPrecondition, Message: "Exchange has a position not tracked locally"}
+			}
+		}
+		return &PositionLiveResponse{Verified: true, HasPosition: false}, nil
 	}
 	live := config.Live.Get()
 	st, _ := s.rt.Hub.Snapshot(pos.Symbol)
@@ -253,10 +306,37 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 	}
 	liq := 0.0
 	adlQ := 0
+	adlVerified := false
+	exchangeVerified := false
+	protectionVerified := false
+	leverage := 0
+	marginType := ""
 	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
-		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
+		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, ""); err == nil {
+			nonzero := 0
 			for _, r := range risks {
-				if r.Symbol == pos.Symbol {
+				amount, e := strconv.ParseFloat(r.PositionAmt, 64)
+				if e != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+					return nil, &errs.Error{Code: errs.Unavailable, Message: "Invalid exchange position amount"}
+				}
+				if amount != 0 {
+					nonzero++
+				}
+			}
+			if nonzero != 1 {
+				return nil, &errs.Error{Code: errs.FailedPrecondition, Message: "Unexpected exchange position count"}
+			}
+			for _, r := range risks {
+				if r.Symbol == pos.Symbol && ((pos.Side == model.SideLong && parseFloat(r.PositionAmt) > 0) || (pos.Side == model.SideShort && parseFloat(r.PositionAmt) < 0)) && math.Abs(math.Abs(parseFloat(r.PositionAmt))-qty) <= math.Max(qty*1e-8, 1e-10) {
+					actualUPnL, e := strconv.ParseFloat(r.UnRealizedProfit, 64)
+					actualMark, me := strconv.ParseFloat(r.MarkPrice, 64)
+					if e != nil || me != nil || math.IsNaN(actualUPnL) || math.IsInf(actualUPnL, 0) || actualMark <= 0 || math.IsNaN(actualMark) || math.IsInf(actualMark, 0) {
+						return nil, &errs.Error{Code: errs.Unavailable, Message: "Invalid exchange position metrics"}
+					}
+					exchangeVerified = true
+					leverage = int(parseFloat(r.Leverage))
+					marginType = strings.ToUpper(r.MarginType)
+					upnl = actualUPnL
 					liq = parseFloat(r.LiquidationPrice)
 					if mp := parseFloat(r.MarkPrice); mp > 0 {
 						mark = mp
@@ -264,6 +344,22 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 				}
 			}
 		}
+	}
+	if exchangeVerified && pos.HasStop && pos.StopOrderID > 0 {
+		if orders, err := s.rt.Execution.Client.OpenOrdersAndAlgo(ctx, pos.Symbol); err == nil {
+			for _, o := range orders {
+				correctSide := (pos.Side == model.SideLong && o.Side == "SELL") || (pos.Side == model.SideShort && o.Side == "BUY")
+				if o.OrderID == pos.StopOrderID && o.Symbol == pos.Symbol && o.Type == "STOP_MARKET" && correctSide && (o.ClosePosition || (o.ReduceOnly && parseFloat(o.OrigQty) >= qty)) && parseFloat(o.StopPrice) > 0 && math.Abs(parseFloat(o.StopPrice)-pos.StopPrice) <= math.Max(pos.StopPrice*1e-8, 1e-10) {
+					protectionVerified = true
+				}
+			}
+			if !protectionVerified {
+				guard = "stop_missing"
+			}
+		}
+	}
+	if riskUSD > 0 {
+		rMult = upnl / riskUSD
 	}
 	adl := s.adlStatus(ctx)
 	if adl.Available {
@@ -274,8 +370,10 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 		if q, ok := adl.Quantiles[pos.Symbol]; ok {
 			if v, ok := q[sideKey]; ok {
 				adlQ = v
+				adlVerified = true
 			} else if v, ok := q["BOTH"]; ok {
 				adlQ = v
+				adlVerified = true
 			}
 		}
 	}
@@ -284,9 +382,6 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 		maxHold = int64(pos.MaxHoldHours * 3600)
 	}
 	thesis := pos.Playbook
-	if spec, ok := config.CoreSwingSpecFor(pos.Symbol); ok {
-		thesis = spec.Playbook
-	}
 	var rules []string
 	if config.IsCoreSwingMode() {
 		rules = []string{"hard_stop", "core_rr_tp", "core_time_stop"}
@@ -306,10 +401,10 @@ func (s *Service) PositionLive(ctx context.Context) (*PositionLiveResponse, erro
 		}
 	}
 	return &PositionLiveResponse{
-		HasPosition: true,
-		Position: model.PositionLive{
+		Verified: pos.Paper || exchangeVerified, HasPosition: true,
+		Position: model.PositionLive{ExchangeVerified: exchangeVerified, ProtectionVerified: protectionVerified, ADLVerified: adlVerified, RiskUSD: pos.RiskUSD, MarginType: marginType,
 			Symbol: pos.Symbol, Side: pos.Side, EntryPrice: pos.EntryPrice, MarkPrice: mark,
-			Quantity: pos.Quantity, RemainingQty: qty, Leverage: live.MaxLeverage,
+			Quantity: pos.Quantity, RemainingQty: qty, Leverage: leverage,
 			StopPrice: pos.StopPrice, TakeProfitPrice: pos.TakeProfitPrice,
 			UnrealizedPnL: upnl, RMultiple: rMult, HoldSec: hold,
 			Playbook: pos.Playbook, StrengthAtEntry: pos.StrengthAtEntry,

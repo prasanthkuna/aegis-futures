@@ -38,7 +38,10 @@ type StrategyRadarResponse struct {
 }
 
 //encore:api public method=GET path=/strategy/radar
-func (s *Service) StrategyRadar(ctx context.Context) (*StrategyRadarResponse, error) {
+func (s *Service) StrategyRadar(ctx context.Context, h *AdminAuth) (*StrategyRadarResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	out := s.rankSignals(ctx)
 	items := make([]StrategyRadarRow, 0, len(out.Universe))
 	for _, sig := range out.Universe {
@@ -55,8 +58,8 @@ func (s *Service) StrategyRadar(ctx context.Context) (*StrategyRadarResponse, er
 		})
 	}
 	return &StrategyRadarResponse{
-		Items: items, GeneratedAt: time.Now().UTC(),
-		UniverseSize: len(items), MaxOpenPositions: config.Live.Get().MaxOpenPositions,
+		Items: items, GeneratedAt: out.Heartbeat.LastScanAt,
+		UniverseSize: out.Heartbeat.UniverseSize, MaxOpenPositions: config.Live.Get().MaxOpenPositions,
 		Demo: useTestnet(),
 	}, nil
 }
@@ -93,10 +96,30 @@ func tournamentReportPaths() []string {
 }
 
 //encore:api public method=GET path=/research/tournament
-func (s *Service) ResearchTournament(ctx context.Context) (*TournamentAPIResponse, error) {
+func (s *Service) ResearchTournament(ctx context.Context, h *AdminAuth) (*TournamentAPIResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
 	_ = ctx
 	_ = s
 	out := &TournamentAPIResponse{Candidates: tournamentCandidateIDs}
+	if body := embeddedTournamentReport; len(body) > 0 && json.Valid(body) {
+		var meta struct {
+			GeneratedAt time.Time         `json:"generated_at"`
+			Candidates  []json.RawMessage `json:"candidates"`
+			Decision    struct {
+				FundingRecommendation string `json:"funding_recommendation"`
+			} `json:"decision"`
+		}
+		if err := json.Unmarshal(body, &meta); err == nil && !meta.GeneratedAt.IsZero() && len(meta.Candidates) > 0 {
+			out.Available = true
+			out.Source = "embedded:tournament_btcusdt.json"
+			out.Report = body
+			out.Decision = meta.Decision.FundingRecommendation
+			out.GeneratedAt = meta.GeneratedAt.UTC().Format(time.RFC3339)
+			return out, nil
+		}
+	}
 	for _, p := range tournamentReportPaths() {
 		body, err := os.ReadFile(p)
 		if err != nil {
@@ -111,12 +134,15 @@ func (s *Service) ResearchTournament(ctx context.Context) (*TournamentAPIRespons
 			continue
 		}
 		var meta struct {
-			GeneratedAt time.Time `json:"generated_at"`
+			GeneratedAt time.Time         `json:"generated_at"`
+			Candidates  []json.RawMessage `json:"candidates"`
 			Decision    struct {
 				FundingRecommendation string `json:"funding_recommendation"`
 			} `json:"decision"`
 		}
-		_ = json.Unmarshal(body, &meta)
+		if err := json.Unmarshal(body, &meta); err != nil || meta.GeneratedAt.IsZero() || len(meta.Candidates) == 0 {
+			continue
+		}
 		out.Available = true
 		out.Source = p
 		out.Report = body
@@ -152,8 +178,11 @@ type AttributionResponse struct {
 }
 
 //encore:api public method=GET path=/dashboard/attribution
-func (s *Service) DashboardAttribution(ctx context.Context) (*AttributionResponse, error) {
-	sum, err := s.DashboardSummary(ctx)
+func (s *Service) DashboardAttribution(ctx context.Context, h *AdminAuth) (*AttributionResponse, error) {
+	if err := h.readCheck(); err != nil {
+		return nil, err
+	}
+	sum, err := s.DashboardSummary(ctx, h)
 	if err != nil {
 		return nil, err
 	}
@@ -167,26 +196,29 @@ func (s *Service) DashboardAttribution(ctx context.Context) (*AttributionRespons
 		DemoSoak:      CohortRollup{Cohort: config.CohortDemoSoak},
 	}
 	rows, err := db.Query(ctx, `
-		SELECT symbol, COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0),
+		SELECT COALESCE(NULLIF(cohort,''), ''), COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0),
 			COALESCE(SUM(gross_pnl),0), COUNT(*)::int,
 			COUNT(*) FILTER (WHERE net_pnl > 0)::int,
 			COALESCE(AVG(r_multiple),0)
 		FROM trades WHERE exit_time IS NOT NULL AND mode = $1
-		GROUP BY symbol
+		GROUP BY 1
 	`, mode)
 	if err != nil {
 		return out, nil
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var sym string
+		var cohort string
 		var net, fees, funding, gross, avgR float64
 		var n, wins int
-		if err := rows.Scan(&sym, &net, &fees, &funding, &gross, &n, &wins, &avgR); err != nil {
+		if err := rows.Scan(&cohort, &net, &fees, &funding, &gross, &n, &wins, &avgR); err != nil {
+			continue
+		}
+		if cohort == "" {
 			continue
 		}
 		dst := &out.DemoSoak
-		if config.IsCoreValidatedSymbol(sym) {
+		if cohort == config.CohortCoreValidated {
 			dst = &out.CoreValidated
 		}
 		prevN := dst.Trades

@@ -62,6 +62,14 @@ type ReconciliationDelta struct {
 }
 
 type DashboardSummary struct {
+	SafetyVerified           bool                `json:"safetyVerified"`
+	UnresolvedOrders         int                 `json:"unresolvedOrders"`
+	ReconcilingPositions     int                 `json:"reconcilingPositions"`
+	IncomeVerified           bool                `json:"incomeVerified"`
+	AccountVerified          bool                `json:"accountVerified"`
+	LedgerVerified           bool                `json:"ledgerVerified"`
+	ReconciliationVerified   bool                `json:"reconciliationVerified"`
+	Equity                   *float64            `json:"equity,omitempty"`
 	Mode                     string              `json:"mode"`
 	Env                      string              `json:"env"`
 	BotStatus                string              `json:"botStatus"`

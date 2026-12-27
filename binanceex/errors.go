@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // APIError is a Binance REST error with HTTP status and body.
@@ -15,6 +16,9 @@ type APIError struct {
 	Body               string
 	UnknownExecution   bool
 	ServiceUnavailable bool
+	RetryAfter         time.Duration
+	RateLimited        bool
+	IPBanned           bool
 }
 
 func (e *APIError) Error() string {
@@ -43,7 +47,44 @@ func classifyHTTPError(method, path string, status int, body string) error {
 			api.ServiceUnavailable = true
 		}
 	}
+	if status == http.StatusTooManyRequests || strings.Contains(body, "-1003") {
+		api.RateLimited = true
+	}
+	if status == 418 {
+		api.IPBanned = true
+		api.RateLimited = true
+	}
 	return api
+}
+
+// IsRateLimited reports HTTP 429/418 or Binance -1003.
+func IsRateLimited(err error) bool {
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.RateLimited || api.IPBanned || api.Status == http.StatusTooManyRequests || api.Status == 418
+	}
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "-1003") || strings.Contains(s, "Too many requests") || strings.Contains(s, " 429 ")
+}
+
+// IsTransientReadError reports a retryable signed/public read failure that
+// must not by itself flatten a protected position or trip the kill switch.
+func IsTransientReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsRateLimited(err) {
+		return true
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.ServiceUnavailable || api.Status >= 500 || api.UnknownExecution
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "timeout") || strings.Contains(s, "temporar") || strings.Contains(s, "connection reset") || strings.Contains(s, "deadline exceeded")
 }
 
 // IsNoNeedMarginChange reports Binance -4046 (already the requested margin type).

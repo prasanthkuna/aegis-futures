@@ -10,7 +10,8 @@ import (
 
 func TestEncoreSummaryReportsDemoModeAndReconciliationBuckets(t *testing.T) {
 	requireAPI(t)
-	resp, b := doJSON(t, http.MethodGet, "/dashboard/summary", "", "")
+	token := adminToken()
+	resp, b := doJSON(t, http.MethodGet, "/dashboard/summary", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("summary %d %s", resp.StatusCode, string(b))
 	}
@@ -49,7 +50,7 @@ func TestEncoreSummaryReportsDemoModeAndReconciliationBuckets(t *testing.T) {
 		t.Fatalf("summary openPnl=%v unrealizedPnl=%v", sum.OpenPnl, sum.UnrealizedPnl)
 	}
 
-	resp, b = doJSON(t, http.MethodGet, "/position/live", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/position/live", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("position/live %d %s", resp.StatusCode, string(b))
 	}
@@ -69,7 +70,8 @@ func TestEncoreSummaryReportsDemoModeAndReconciliationBuckets(t *testing.T) {
 
 func TestEncoreConfigCurrentShowsActiveEngineLimits(t *testing.T) {
 	requireAPI(t)
-	resp, b := doJSON(t, http.MethodGet, "/config/current", "", "")
+	token := adminToken()
+	resp, b := doJSON(t, http.MethodGet, "/config/current", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("config/current %d %s", resp.StatusCode, string(b))
 	}
@@ -95,7 +97,8 @@ func TestEncoreConfigCurrentShowsActiveEngineLimits(t *testing.T) {
 
 func TestEncoreStrategyRadarTournamentAndAttribution(t *testing.T) {
 	requireAPI(t)
-	resp, b := doJSON(t, http.MethodGet, "/strategy/radar", "", "")
+	token := adminToken()
+	resp, b := doJSON(t, http.MethodGet, "/strategy/radar", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("strategy/radar %d %s", resp.StatusCode, string(b))
 	}
@@ -115,7 +118,7 @@ func TestEncoreStrategyRadarTournamentAndAttribution(t *testing.T) {
 		t.Fatalf("radar returned no rows: %s", string(b))
 	}
 
-	resp, b = doJSON(t, http.MethodGet, "/research/tournament", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/research/tournament", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("research/tournament %d %s", resp.StatusCode, string(b))
 	}
@@ -134,11 +137,11 @@ func TestEncoreStrategyRadarTournamentAndAttribution(t *testing.T) {
 		t.Fatal("empty tournament response must explain the missing report")
 	}
 
-	resp, b = doJSON(t, http.MethodGet, "/dashboard/attribution", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/dashboard/attribution", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("attribution %d %s", resp.StatusCode, string(b))
 	}
-	resp, b = doJSON(t, http.MethodGet, "/trades/closed?mode=paper", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/trades/closed?mode=paper", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("trades/closed paper %d %s", resp.StatusCode, string(b))
 	}

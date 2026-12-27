@@ -12,10 +12,11 @@ import (
 )
 
 type CheckResult struct {
-	OK      bool
-	Details string
-	Action  string
-	Symbol  string
+	OK        bool
+	Details   string
+	Action    string
+	Symbol    string
+	Transient bool
 }
 
 type Service struct {
@@ -132,12 +133,12 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 	}
 	risks, err := g.exchangePositions(ctx)
 	if err != nil {
-		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause"}
+		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
 	}
 	live := nonZeroPositions(risks)
 	orders, err := g.Client.OpenOrdersAndAlgo(ctx, "")
 	if err != nil {
-		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause"}
+		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
 	}
 
 	if pos == nil {

@@ -1,0 +1,14 @@
+/* Aegis workstation tokens. Semantic colours never depend on a chart theme. */
+:root {
+  color-scheme: dark;
+  --bg: #101418; --panel: #171e25; --surface: #202a33; --surface-raised: #2a3742;
+  --line: #384652; --text: #f2f5f7; --muted: #bac6cf;
+  --accent: #97d7f3; --green: #83e1b1; --red: #ff9c99; --amber: #ffd087;
+  --demo-bg: #202f43; --demo-line: #6380a4; --real-bg: #392621; --warn-bg: #31291e;
+  --danger-bg: #3d2427; --success-bg: #20372e; --on-accent: #10232d;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+  --radius-sm: 5px; --radius-md: 10px; --radius-lg: 14px; --radius-pill: 999px;
+  --type-xs: 12px; --type-sm: 14px; --type-base: 16px; --type-title: 20px; --type-heading: 28px; --type-display: clamp(36px, 5vw, 54px);
+  --font-ui: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --max-width: 1320px; --tap: 44px; --focus: 3px solid var(--accent);
+}

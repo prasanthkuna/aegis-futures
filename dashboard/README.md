@@ -7,7 +7,7 @@ The browser only talks to this Next.js app. All Aegis API calls go through the s
 - `AEGIS_DASHBOARD_PASSWORD` — operator sign-in password (falls back to `AEGIS_OPERATOR_SECRET`, then `AEGIS_ADMIN_TOKEN`).
 - `AEGIS_OPERATOR_SECRET` — HMAC secret for the operator session cookie.
 
-Viewing is open. Start, pause, kill, entries and settings require an operator session: `POST /api/auth/login` sets a signed `HttpOnly` cookie, `POST /api/auth/logout` clears it, and every mutation through the proxy must be same-origin (CSRF check) with a valid session. Browser-supplied tokens are ignored.
+The dashboard requires the existing operator password to view account data. `POST /api/auth/login` sets a signed `HttpOnly` cookie, `POST /api/auth/logout` clears it, and every proxy call must present that session. Mutations must also be same-origin. Browser-supplied tokens are ignored. Keep `AEGIS_DASHBOARD_PASSWORD` unchanged; set `AEGIS_ADMIN_TOKEN` to the same value as Encore `AegisAdminToken`.
 
 Practice, Binance Demo, real-money and unconfirmed modes are shown separately, and every order-sending confirmation states which one is active. Liquidation price, client order IDs and similar fields show "Not available" when the backend does not supply them; no estimate is fabricated. Unresolved UNKNOWN orders, state mismatches and closes still being reconciled are shown as a blocking warning.
 

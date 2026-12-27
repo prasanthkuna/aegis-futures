@@ -49,7 +49,7 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 	rt.mu.RUnlock()
 	if pos != nil {
 		if pos.Status != "reconciling" {
-			rt.manageCoreSwingPosition(ctx, pos)
+			rt.manageCoreSwingPositionTimeout(ctx, pos)
 		}
 		rt.publishCoreSwingRank(ctx, now, canTrade, block, nil)
 		return
@@ -85,6 +85,13 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 			fired = &s
 		}
 		if canTrade {
+			if st.SpreadBps > config.CoreSwingMaxSpreadBps {
+				sig.WillFire = false
+				sig.CanExecute = false
+				sig.BlockReason = "wide_spread"
+				fired = &sig
+				continue
+			}
 			_ = rt.tryEnterCoreSwing(ctx, sig)
 			rt.publishCoreSwingRank(ctx, now, canTrade, block, fired)
 			return
@@ -169,6 +176,7 @@ func (rt *Runtime) publishCoreSwingRank(ctx context.Context, now time.Time, canT
 			Candidates: triggeredN, WillFireCount: len(signals),
 			MaxStrength: maxReadiness(universe), MarketDataHealthy: rt.marketDataHealthy(),
 			BotState: string(rt.State()), UniverseSize: len(universe),
+			ScanStalled: false,
 		},
 		Narrative: fmt.Sprintf("Core swing 1h (%s) | trades %d/%s | risk $%.2f | auto-entry on 1h close",
 			paperLiveLabel(), rt.Risk.Get().TradesToday, tradesCapLabel(now, live.MaxTradesPerDay), live.RiskPerTradeUSD),
@@ -362,6 +370,34 @@ func (rt *Runtime) tryEnterCoreSwing(ctx context.Context, sig model.ProSignal) e
 		fmt.Sprintf("stop order %d target order %d", pos.StopOrderID, pos.TPOrderID))
 	rt.SetState(ctx, model.StateInPosition, sig.Symbol)
 	return nil
+}
+
+func (rt *Runtime) manageCoreSwingPositionTimeout(ctx context.Context, pos *guardian.InternalPosition) {
+	rt.mu.Lock()
+	if rt.manageBusy {
+		rt.mu.Unlock()
+		return
+	}
+	rt.manageBusy = true
+	rt.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			rt.mu.Lock()
+			rt.manageBusy = false
+			rt.mu.Unlock()
+		}()
+		rt.manageCoreSwingPosition(ctx, pos)
+	}()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		rt.recordLifecycle("manage", pos.Symbol, "warn", "engine", "position manage timed out; scan continues")
+	case <-ctx.Done():
+	}
 }
 
 func (rt *Runtime) manageCoreSwingPosition(ctx context.Context, pos *guardian.InternalPosition) {

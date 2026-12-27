@@ -4,10 +4,11 @@ package config
 // Demo-only top-20 soak expansion that reuses the same S4/S11 playbooks.
 
 const (
-	CoreSwing5mKeep     = 800 // ~66h of 5m bars for 1h indicators
-	CoreSwing1hBars     = 12  // 12 × 5m = 1h
-	CoreSwingMaxHoldHrs = 36
-	CoreSwingRiskPct    = 2.0 // % of active capital per trade
+	CoreSwing5mKeep       = 800 // ~66h of 5m bars for 1h indicators
+	CoreSwing1hBars       = 12  // 12 × 5m = 1h
+	CoreSwingMaxHoldHrs   = 36
+	CoreSwingMaxSpreadBps = 12.0
+	CoreSwingRiskPct      = 2.0 // % of active capital per trade
 )
 
 // TradingMode values for Snapshot.TradingMode.

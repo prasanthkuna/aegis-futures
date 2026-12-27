@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,7 +12,9 @@ import (
 )
 
 type Store struct {
-	db SQL
+	db          SQL
+	Environment string
+	AccountKey  string
 }
 
 func NewSQL(db SQL) *Store {
@@ -51,6 +54,9 @@ type OpenPosition struct {
 	ReconciliationStatus string
 	ProvisionalExitPrice float64
 	ProvisionalPnL       float64
+	Environment          string
+	AccountKey           string
+	Cohort               string
 }
 
 type ClosedTrade struct {
@@ -75,6 +81,9 @@ type ClosedTrade struct {
 	PositionID           int64
 	EntryOrderID         int64
 	CloseOrderID         int64
+	Environment          string
+	AccountKey           string
+	Cohort               string
 }
 
 func (s *Store) InsertRiskEvent(ctx context.Context, severity, typ, symbol, message, action string) error {
@@ -167,6 +176,50 @@ func (s *Store) RealizedPnLSummaryMode(ctx context.Context, mode string) (today,
 	return
 }
 
+func (s *Store) EnsureAccountIdentity(ctx context.Context, environment, accountKey, restBase string) error {
+	if s == nil || s.db == nil || environment == "" {
+		return nil
+	}
+	var existingEnv, existingKey string
+	err := s.db.QueryRow(ctx, `SELECT environment, account_key FROM account_identity WHERE id='current'`).Scan(&existingEnv, &existingKey)
+	if err == nil {
+		if existingEnv != environment || (accountKey != "" && existingKey != "" && existingKey != accountKey) {
+			return fmt.Errorf("stored account identity %s/%s does not match %s/%s", existingEnv, existingKey, environment, accountKey)
+		}
+		return nil
+	}
+	if !isNoRows(err) {
+		return err
+	}
+	return s.db.Exec(ctx, `
+		INSERT INTO account_identity (id, environment, account_key, rest_base)
+		VALUES ('current', $1, $2, $3)
+		ON CONFLICT (id) DO NOTHING
+	`, environment, accountKey, restBase)
+}
+
+func (s *Store) WindowedLedger(ctx context.Context, environment, accountKey string, since time.Time) (realized, fees, funding, net float64, unscoped int, err error) {
+	if s == nil || s.db == nil {
+		return 0, 0, 0, 0, 0, nil
+	}
+	err = s.db.QueryRow(ctx, `
+		SELECT COALESCE(SUM(gross_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0), COALESCE(SUM(net_pnl),0)
+		FROM trades
+		WHERE exit_time IS NOT NULL AND exit_time >= $1
+			AND environment = $2 AND account_key = $3
+			AND COALESCE(reconciliation_status, 'verified') IN ('', 'verified', 'VERIFIED')
+	`, since, environment, accountKey).Scan(&realized, &fees, &funding, &net)
+	if err != nil {
+		return
+	}
+	_ = s.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM trades
+		WHERE exit_time IS NOT NULL AND exit_time >= $1
+			AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+	`, since).Scan(&unscoped)
+	return
+}
+
 func (s *Store) CumulativeNetPnL(ctx context.Context, mode string) (net, fees, funding float64, err error) {
 	if s == nil || s.db == nil {
 		return 0, 0, 0, nil
@@ -239,12 +292,16 @@ func (s *Store) SaveOpenPosition(ctx context.Context, p OpenPosition) (int64, er
 				quantity=$2, remaining_qty=$3, entry_price=$4, leverage=$5, stop_price=$6,
 				take_profit_price=$7, status=$8, has_stop=$9, stop_order_id=$10, tp_order_id=$11,
 				playbook=$12, paper=$13, risk_usd=$14, fees=$15, unprotected=$16,
-				entry_order_id=$17, entry_client_order_id=$18, close_order_id=$19, close_client_order_id=$20
+				entry_order_id=$17, entry_client_order_id=$18, close_order_id=$19, close_client_order_id=$20,
+			environment=CASE WHEN COALESCE(environment,'')='' THEN $21 ELSE environment END,
+			account_key=CASE WHEN COALESCE(account_key,'')='' THEN $22 ELSE account_key END,
+			cohort=CASE WHEN COALESCE(cohort,'')='' THEN $23 ELSE cohort END
 			WHERE id=$1
 		`, p.ID, p.Quantity, p.RemainingQty, p.EntryPrice, p.Leverage, p.StopPrice,
 			p.TakeProfitPrice, status, p.HasStop, p.StopOrderID, p.TPOrderID,
 			p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected,
-			p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID)
+			p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID,
+			p.Environment, p.AccountKey, p.Cohort)
 		return p.ID, err
 	}
 	var id int64
@@ -252,12 +309,14 @@ func (s *Store) SaveOpenPosition(ctx context.Context, p OpenPosition) (int64, er
 		INSERT INTO positions (
 			symbol, side, quantity, remaining_qty, entry_price, leverage, stop_price, take_profit_price,
 			status, has_stop, stop_order_id, tp_order_id, playbook, paper, risk_usd, fees, unprotected,
-			entry_order_id, entry_client_order_id, close_order_id, close_client_order_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+			entry_order_id, entry_client_order_id, close_order_id, close_client_order_id,
+			environment, account_key, cohort
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
 		RETURNING id
 	`, p.Symbol, p.Side, p.Quantity, p.RemainingQty, p.EntryPrice, p.Leverage, p.StopPrice, p.TakeProfitPrice,
 		status, p.HasStop, p.StopOrderID, p.TPOrderID, p.Playbook, p.Paper, p.RiskUSD, p.Fees, p.Unprotected,
-		p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID).Scan(&id)
+		p.EntryOrderID, p.EntryClientOrderID, p.CloseOrderID, p.CloseClientOrderID,
+		p.Environment, p.AccountKey, p.Cohort).Scan(&id)
 	return id, err
 }
 
@@ -427,9 +486,9 @@ func (s *Store) InsertOrder(ctx context.Context, symbol, side, orderType, client
 		return sql.ErrConnDone
 	}
 	return s.db.Exec(ctx, `
-		INSERT INTO orders (symbol, side, order_type, client_order_id, exchange_order_id, price, quantity, status, reduce_only, intent_state)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-	`, symbol, side, orderType, clientID, exchangeID, price, qty, status, reduceOnly, status)
+		INSERT INTO orders (symbol, side, order_type, client_order_id, exchange_order_id, price, quantity, status, reduce_only, intent_state, environment, account_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+	`, symbol, side, orderType, clientID, exchangeID, price, qty, status, reduceOnly, status, s.Environment, s.AccountKey)
 }
 
 func (s *Store) UpdateOrderOutcome(ctx context.Context, clientID, status, intentState string, exchangeID int64, avgPx, filledQty, fees float64) error {
@@ -584,9 +643,9 @@ func (s *Store) InsertFill(ctx context.Context, symbol string, price, qty, commi
 		return nil
 	}
 	return s.db.Exec(ctx, `
-		INSERT INTO fills (symbol, price, quantity, commission)
-		VALUES ($1,$2,$3,$4)
-	`, symbol, price, qty, commission)
+		INSERT INTO fills (symbol, price, quantity, commission, environment, account_key)
+		VALUES ($1,$2,$3,$4,$5,$6)
+	`, symbol, price, qty, commission, s.Environment, s.AccountKey)
 }
 
 func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
@@ -604,11 +663,12 @@ func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 		INSERT INTO trades (
 			mode, symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
 			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session, reconciliation_status,
-			position_id, entry_order_id, close_order_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+			position_id, entry_order_id, close_order_id, environment, account_key, cohort
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
 	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
 		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, status,
-		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID)); err != nil {
+		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID),
+		t.Environment, t.AccountKey, t.Cohort); err != nil {
 		return err
 	}
 	if status != "verified" && status != "VERIFIED" {
@@ -616,9 +676,9 @@ func (s *Store) InsertClosedTrade(ctx context.Context, t ClosedTrade) error {
 	}
 	source := t.Mode + "_close"
 	return s.db.Exec(ctx, `
-		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source)
-		VALUES ($1,$2,$3,$4,$5,$6)
-	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source)
+		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source, environment, account_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source, t.Environment, t.AccountKey)
 }
 
 func nullIfZero(v int64) any {
@@ -684,13 +744,14 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 		INSERT INTO trades (
 			mode, symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
 			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, entry_reason, session, reconciliation_status,
-			position_id, entry_order_id, close_order_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+			position_id, entry_order_id, close_order_id, environment, account_key, cohort
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
 		ON CONFLICT (position_id) WHERE position_id IS NOT NULL DO NOTHING
 		RETURNING id
 	`, t.Mode, t.Symbol, t.Side, t.EntryTime, t.ExitTime, t.EntryPrice, t.ExitPrice, t.Quantity, t.Leverage,
 		t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.RMultiple, t.ExitReason, t.Playbook, t.Session, t.ReconciliationStatus,
-		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID)).Scan(&insertedID)
+		nullIfZero(t.PositionID), nullIfZero(t.EntryOrderID), nullIfZero(t.CloseOrderID),
+		t.Environment, t.AccountKey, t.Cohort).Scan(&insertedID)
 	already := isNoRows(insertErr)
 	if insertErr != nil && !already {
 		err = insertErr
@@ -720,9 +781,9 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 
 	source := t.Mode + "_close"
 	if err = tx.Exec(ctx, `
-		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source, trade_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source, insertedID); err != nil {
+		INSERT INTO pnl_ledger (gross_pnl, commission, funding, net_pnl, realized_pnl, source, trade_id, environment, account_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+	`, t.GrossPnL, t.Fees, t.Funding, t.NetPnL, t.NetPnL, source, insertedID, t.Environment, t.AccountKey); err != nil {
 		return false, err
 	}
 	if err = tx.Commit(); err != nil {

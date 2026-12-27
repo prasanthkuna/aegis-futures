@@ -130,6 +130,8 @@ type EngineHeartbeat struct {
 	BotState string `json:"botState"`
 
 	UniverseSize int `json:"universeSize"`
+
+	ScanStalled bool `json:"scanStalled"`
 }
 
 type SignalFeedEvent struct {
@@ -151,7 +153,12 @@ type SignalFeedEvent struct {
 }
 
 type PositionLive struct {
-	Symbol string `json:"symbol"`
+	ExchangeVerified   bool    `json:"exchangeVerified"`
+	ProtectionVerified bool    `json:"protectionVerified"`
+	ADLVerified        bool    `json:"adlVerified"`
+	RiskUSD            float64 `json:"riskUsd"`
+	MarginType         string  `json:"marginType,omitempty"`
+	Symbol             string  `json:"symbol"`
 
 	Side Side `json:"side"`
 
