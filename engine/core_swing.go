@@ -48,10 +48,10 @@ func (rt *Runtime) scanCoreSwing(ctx context.Context) {
 	pos := rt.openPos
 	rt.mu.RUnlock()
 	if pos != nil {
+		rt.publishCoreSwingRank(ctx, now, canTrade, block, nil)
 		if pos.Status != "reconciling" {
 			rt.manageCoreSwingPositionTimeout(ctx, pos)
 		}
-		rt.publishCoreSwingRank(ctx, now, canTrade, block, nil)
 		return
 	}
 	if rt.State() == model.StateKillSwitch || rt.State() == model.StatePaused {

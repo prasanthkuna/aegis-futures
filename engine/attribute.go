@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"encore.app/binanceex"
+	"encore.app/config"
 	"encore.app/ledger"
 )
 
@@ -67,6 +68,9 @@ func (rt *Runtime) attributeProvenDemoTrades(ctx context.Context) error {
 			continue
 		}
 		if err := rt.Ledger.AttributeClosedTrade(ctx, row.ID, "demo", rt.AccountKey); err != nil {
+			return err
+		}
+		if err := rt.Ledger.SetClosedTradeCohortIfEmpty(ctx, row.ID, config.CohortForSymbol(row.Symbol)); err != nil {
 			return err
 		}
 	}

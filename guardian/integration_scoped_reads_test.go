@@ -49,10 +49,13 @@ func TestGuardianVerifyWithOpenPositionUsesSymbolScopedDemoReads(t *testing.T) {
 	}
 	for _, u := range urls {
 		redacted := binanceex.RedactSecrets(u)
-		if strings.Contains(u, "/fapi/v2/positionRisk") || strings.Contains(u, "/fapi/v1/openOrders") || strings.Contains(u, "/fapi/v1/openAlgoOrders") {
+		if strings.Contains(u, "/fapi/v1/openOrders") || strings.Contains(u, "/fapi/v1/openAlgoOrders") {
 			if !strings.Contains(u, "symbol=SOLUSDT") {
-				t.Fatalf("open-position verify used account-wide read: %s", redacted)
+				t.Fatalf("open-position protective-order read was not symbol-scoped: %s", redacted)
 			}
+		}
+		if strings.Contains(u, "/fapi/v2/positionRisk") && !strings.Contains(u, "symbol=SOLUSDT") && strings.Contains(u, "symbol=") {
+			t.Fatalf("unexpected positionRisk symbol: %s", redacted)
 		}
 		if strings.Contains(strings.ToLower(u), "signature=") && strings.Contains(redacted, "signature=") && !strings.Contains(redacted, "signature=REDACTED") {
 			t.Fatalf("captured guardian url was not redacted: %s", redacted)

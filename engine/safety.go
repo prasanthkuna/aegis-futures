@@ -665,15 +665,22 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 	}
 
 	if rt.Binance.HasCredentials() {
-		if _, err := rt.Binance.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
+		bctx, bcancel := context.WithTimeout(ctx, 12*time.Second)
+		if _, err := rt.Binance.LoadAccountBuckets(bctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
+			bcancel()
 			return fmt.Errorf("startup account-bucket read failed: %w", err)
 		}
-		if err := rt.attributeProvenDemoTrades(ctx); err != nil {
+		bcancel()
+		actx, acancel := context.WithTimeout(ctx, 12*time.Second)
+		if err := rt.attributeProvenDemoTrades(actx); err != nil {
 			log.Printf("demo trade attribution: %v", err)
 		}
+		acancel()
 	}
 
-	res := rt.Guardian.Verify(ctx, rt.OpenPosition())
+	vctx, vcancel := context.WithTimeout(ctx, 12*time.Second)
+	res := rt.Guardian.Verify(vctx, rt.OpenPosition())
+	vcancel()
 	if !res.OK {
 		rt.Risk.SetStateMismatch(true)
 		_ = rt.Ledger.InsertRiskEvent(ctx, "critical", "state_mismatch", res.Symbol, res.Details, res.Action)
@@ -792,6 +799,10 @@ func (rt *Runtime) StartBot(ctx context.Context) error {
 	}
 	rt.Risk.Resume()
 	rt.persistControl(ctx)
-	rt.SetState(ctx, model.StateScanning, "manual_start")
+	if rt.OpenPosition() != nil {
+		rt.SetState(ctx, model.StateInPosition, "manual_start_open_position")
+	} else {
+		rt.SetState(ctx, model.StateScanning, "manual_start")
+	}
 	return nil
 }

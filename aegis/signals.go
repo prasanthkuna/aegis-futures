@@ -252,7 +252,7 @@ func (s *Service) PositionLive(ctx context.Context, h *AdminAuth) (*PositionLive
 		return nil, err
 	}
 	var cancel context.CancelFunc
-	ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	pos := s.rt.OpenPosition()
 	// A local nil pointer is not proof that the account is flat.
@@ -261,11 +261,11 @@ func (s *Service) PositionLive(ctx context.Context, h *AdminAuth) (*PositionLive
 			return &PositionLiveResponse{Verified: true, HasPosition: false}, nil
 		}
 		if s.rt.Execution == nil || s.rt.Execution.Client == nil || !s.rt.Execution.Client.HasCredentials() {
-			return nil, &errs.Error{Code: errs.Unavailable, Message: "Position could not be verified"}
+			return &PositionLiveResponse{Verified: false, HasPosition: false}, nil
 		}
 		risks, err := s.rt.Execution.Client.PositionRisk(ctx, "")
 		if err != nil {
-			return nil, err
+			return &PositionLiveResponse{Verified: false, HasPosition: false}, nil
 		}
 		for _, r := range risks {
 			amount, e := strconv.ParseFloat(r.PositionAmt, 64)

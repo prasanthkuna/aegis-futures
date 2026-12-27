@@ -220,7 +220,10 @@ func (s *Service) DashboardSummary(ctx context.Context, h *AdminAuth) (*model.Da
 		sum.FeesPaid = cumFees
 		sum.FundingPaid = funding
 		if s.rt.Execution != nil && s.rt.Execution.Client != nil {
-			if buckets, err := s.rt.Execution.Client.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err == nil {
+			bctx, bcancel := context.WithTimeout(ctx, 4*time.Second)
+			buckets, err := s.rt.Execution.Client.LoadAccountBuckets(bctx, time.Now().Add(-30*24*time.Hour).UnixMilli())
+			bcancel()
+			if err == nil {
 				sum.Exchange = model.PnLBucket{
 					RealizedPnL:     buckets.RealizedPnL,
 					FeesPaid:        -buckets.Commission,
@@ -442,6 +445,7 @@ func oiFundingContext(cgScore float64) string {
 
 type OpenPositionsResponse struct {
 	Positions []model.OpenPositionView `json:"positions"`
+	Verified  bool                     `json:"verified"`
 }
 
 //encore:api public method=GET path=/positions/open
@@ -450,11 +454,38 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 		return nil, err
 	}
 	var cancel context.CancelFunc
-	ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	pos := s.rt.OpenPosition()
 	if pos == nil {
-		return &OpenPositionsResponse{Positions: []model.OpenPositionView{}}, nil
+		if paperModeEnabled() {
+			return &OpenPositionsResponse{Positions: []model.OpenPositionView{}, Verified: true}, nil
+		}
+		if s.rt.Execution == nil || s.rt.Execution.Client == nil || !s.rt.Execution.Client.HasCredentials() {
+			return &OpenPositionsResponse{Positions: []model.OpenPositionView{}, Verified: false}, nil
+		}
+		risks, err := s.rt.Execution.Client.PositionRisk(ctx, "")
+		if err != nil {
+			return &OpenPositionsResponse{Positions: []model.OpenPositionView{}, Verified: false}, nil
+		}
+		out := make([]model.OpenPositionView, 0)
+		for _, r := range risks {
+			amt := parseFloat(r.PositionAmt)
+			if amt == 0 {
+				continue
+			}
+			side := model.SideLong
+			if amt < 0 {
+				side = model.SideShort
+			}
+			out = append(out, model.OpenPositionView{
+				Symbol: r.Symbol, Side: side, EntryPrice: parseFloat(r.EntryPrice),
+				CurrentPrice: parseFloat(r.MarkPrice), Quantity: math.Abs(amt),
+				UnrealizedPnL: parseFloat(r.UnRealizedProfit), GuardianStatus: "untracked",
+				Verified: true, ExchangeVerified: true,
+			})
+		}
+		return &OpenPositionsResponse{Positions: out, Verified: true}, nil
 	}
 	live := config.Live.Get()
 	st, _ := s.rt.Hub.Snapshot(pos.Symbol)
@@ -475,11 +506,33 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 	if !pos.HasStop {
 		guard = "stop_missing"
 	}
-	return &OpenPositionsResponse{Positions: []model.OpenPositionView{{
+	verified := pos.Paper
+	exchangeVerified := pos.Paper
+	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
+		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
+			for _, r := range risks {
+				if r.Symbol == pos.Symbol && parseFloat(r.PositionAmt) != 0 {
+					exchangeVerified = true
+					verified = true
+					if mp := parseFloat(r.MarkPrice); mp > 0 {
+						st.LastPrice = mp
+					}
+					upnl = parseFloat(r.UnRealizedProfit)
+				}
+			}
+		} else {
+			guard = "unverified"
+		}
+	}
+	if riskUSD > 0 {
+		rMult = upnl / riskUSD
+	}
+	return &OpenPositionsResponse{Verified: verified, Positions: []model.OpenPositionView{{
 		Symbol: pos.Symbol, Side: pos.Side, EntryPrice: pos.EntryPrice,
 		CurrentPrice: st.LastPrice, Quantity: pos.Quantity, Leverage: live.MaxLeverage,
 		StopPrice: pos.StopPrice, TakeProfitPrice: pos.TakeProfitPrice,
 		UnrealizedPnL: upnl, RMultiple: rMult, TimeInTradeSec: secs, GuardianStatus: guard,
+		Verified: verified, ExchangeVerified: exchangeVerified,
 	}}}, nil
 }
 
@@ -580,7 +633,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 	_ = db.QueryRow(ctx, `
 		SELECT COUNT(*) FROM trades t
 		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
-			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
 	`, mode, envFilter).Scan(&total)
 	rows, err := db.Query(ctx, `
 		SELECT t.id, t.symbol, t.side, t.entry_time, t.exit_time, t.entry_price, t.exit_price,
@@ -590,7 +643,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 		FROM trades t
 		LEFT JOIN orders o ON o.id = t.entry_order_id
 		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
-			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
 		ORDER BY t.exit_time DESC LIMIT $3 OFFSET $4
 	`, mode, envFilter, limit, offset)
 	if err != nil {

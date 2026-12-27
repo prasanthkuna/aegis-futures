@@ -41,15 +41,19 @@ func (s *Service) adlStatus(ctx context.Context) ADLStatus {
 		return ADLStatus{Reason: "no signed Binance credentials"}
 	}
 	adlState.mu.Lock()
-	defer adlState.mu.Unlock()
 	if !adlState.at.IsZero() && time.Since(adlState.at) < adlCacheTTL {
-		return adlState.last
+		st := adlState.last
+		adlState.mu.Unlock()
+		return st
 	}
+	adlState.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, adlFetchTimeout)
 	defer cancel()
 	rows, err := s.rt.Execution.Client.ADLQuantile(cctx, "")
 	st := adlFromRows(rows, err)
+	adlState.mu.Lock()
 	adlState.last, adlState.at = st, time.Now()
+	adlState.mu.Unlock()
 	return st
 }
 

@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"encore.app/binanceex"
 	"encore.app/execution"
@@ -23,6 +24,9 @@ type CheckResult struct {
 type Service struct {
 	Client    *binanceex.Client
 	Execution *execution.Service
+
+	unexpectedMu   sync.Mutex
+	lastUnexpected time.Time
 }
 
 func New(client *binanceex.Client, exec *execution.Service) *Service {
@@ -204,7 +208,38 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 	if _, ok := matchingStop(orders, pos); !ok {
 		return CheckResult{OK: false, Details: "missing_exchange_stop", Action: "emergency_close", Symbol: pos.Symbol}
 	}
+	if unexpected := g.unexpectedOtherPosition(ctx, pos.Symbol); unexpected != "" {
+		return CheckResult{OK: false, Details: unexpected, Action: "pause", Symbol: pos.Symbol, Transient: true}
+	}
 	return CheckResult{OK: true, Details: "ok", Symbol: pos.Symbol}
+}
+
+func (g *Service) unexpectedOtherPosition(ctx context.Context, knownSymbol string) string {
+	if g == nil || g.Client == nil || knownSymbol == "" {
+		return ""
+	}
+	g.unexpectedMu.Lock()
+	if !g.lastUnexpected.IsZero() && time.Since(g.lastUnexpected) < 15*time.Second {
+		g.unexpectedMu.Unlock()
+		return ""
+	}
+	g.lastUnexpected = time.Now()
+	g.unexpectedMu.Unlock()
+
+	uctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	risks, err := g.Client.PositionRisk(uctx, "")
+	if err != nil {
+		// Known-symbol protection was already verified. A failed account-wide
+		// scan is reported by dashboard reads as unverified; retry next window.
+		return ""
+	}
+	for _, r := range nonZeroPositions(risks) {
+		if r.Symbol != knownSymbol {
+			return fmt.Sprintf("unexpected_exchange_position %s amt=%s", r.Symbol, r.PositionAmt)
+		}
+	}
+	return ""
 }
 
 func (g *Service) ownedLivePositions(live []binanceex.PositionRisk, orders []binanceex.OrderResponse) []binanceex.PositionRisk {

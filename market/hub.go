@@ -73,7 +73,6 @@ func (h *Hub) Ensure(symbol string) *SymbolState {
 func (h *Hub) OnAggTrade(t binanceex.AggTrade) {
 	ls := h.ensureLocked(t.Symbol)
 	ls.mu.Lock()
-	defer ls.mu.Unlock()
 	ls.st.LastPrice = t.Price
 	if t.IsBuyer {
 		ls.st.TakerBuyVol += t.Quantity * t.Price
@@ -86,8 +85,11 @@ func (h *Hub) OnAggTrade(t binanceex.AggTrade) {
 	} else {
 		ls.st.LastQuoteAt = time.Now().UTC()
 	}
-	if t.Symbol == "BTCUSDT" {
-		h.appendBTC(t.Price)
+	btc := t.Symbol == "BTCUSDT"
+	price := t.Price
+	ls.mu.Unlock()
+	if btc {
+		h.appendBTC(price)
 	}
 }
 
@@ -251,8 +253,12 @@ func (h *Hub) BTC5mChangePct() float64 {
 
 func (h *Hub) ResetFlowOlderThan(cutoff time.Time) {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	locked := make([]*lockedSymbol, 0, len(h.symbols))
 	for _, ls := range h.symbols {
+		locked = append(locked, ls)
+	}
+	h.mu.RUnlock()
+	for _, ls := range locked {
 		ls.mu.Lock()
 		if ls.st.FlowUpdated.Before(cutoff) {
 			ls.st.TakerBuyVol, ls.st.TakerSellVol = 0, 0

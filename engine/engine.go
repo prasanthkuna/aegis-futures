@@ -53,6 +53,7 @@ type Runtime struct {
 	lastScanFeedKey string
 	autoPaused      bool
 	manageBusy      bool
+	scanBusy        bool
 	transientFails  int
 	AccountKey      string
 	Environment     string
@@ -161,7 +162,11 @@ func (rt *Runtime) Start(ctx context.Context) {
 	case snap.Paused:
 		rt.SetState(ctx, model.StatePaused, "persisted_pause")
 	default:
-		rt.SetState(ctx, model.StateScanning, "engine_start")
+		if rt.OpenPosition() != nil {
+			rt.SetState(ctx, model.StateInPosition, "engine_start_open_position")
+		} else {
+			rt.SetState(ctx, model.StateScanning, "engine_start")
+		}
 	}
 	go rt.loop(ctx)
 	go rt.guardianLoop(ctx)
@@ -184,7 +189,7 @@ func (rt *Runtime) loop(ctx context.Context) {
 		case <-flowCut.C:
 			rt.Hub.ResetFlowOlderThan(time.Now().Add(-config.CVDWindow))
 		case <-tick.C:
-			rt.scan(ctx)
+			rt.scanSafe(ctx)
 		}
 	}
 }
@@ -316,7 +321,10 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				continue
 			}
 			if posCopy == nil && rt.Ledger != nil {
-				if dbPos, err := rt.Ledger.LoadOpenPositionForMode(ctx, false); err == nil && dbPos != nil {
+				dbCtx, dbCancel := context.WithTimeout(ctx, 3*time.Second)
+				dbPos, err := rt.Ledger.LoadOpenPositionForMode(dbCtx, false)
+				dbCancel()
+				if err == nil && dbPos != nil {
 					side := model.SideLong
 					if dbPos.Side == string(model.SideShort) {
 						side = model.SideShort
@@ -363,7 +371,7 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				if pos != nil {
 					sym = pos.Symbol
 				}
-				if res.Transient || res.Action == "pause" && (strings.Contains(res.Details, "position_risk_err") || strings.Contains(res.Details, "open_orders_err")) {
+				if res.Transient || strings.Contains(res.Details, "unexpected_exchange_position") || res.Action == "pause" && (strings.Contains(res.Details, "position_risk_err") || strings.Contains(res.Details, "open_orders_err")) {
 					rt.transientFails++
 					if rt.Ledger != nil {
 						_ = rt.Ledger.InsertRiskEvent(ctx, "warning", "guardian", sym, res.Details, "pause")
@@ -418,6 +426,26 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 	}
 }
 
+func (rt *Runtime) scanSafe(ctx context.Context) {
+	rt.mu.Lock()
+	if rt.scanBusy {
+		rt.mu.Unlock()
+		return
+	}
+	rt.scanBusy = true
+	rt.mu.Unlock()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("scan panic: %v", rec)
+			rt.recordLifecycle("scan", "", "error", "engine", fmt.Sprintf("scan panic: %v", rec))
+		}
+		rt.mu.Lock()
+		rt.scanBusy = false
+		rt.mu.Unlock()
+	}()
+	rt.scan(ctx)
+}
+
 func (rt *Runtime) scanWatchdog(ctx context.Context) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -430,11 +458,12 @@ func (rt *Runtime) scanWatchdog(ctx context.Context) {
 			if last.IsZero() || time.Since(last) < 12*time.Second {
 				continue
 			}
-			rt.recordLifecycle("scan", "", "warn", "engine", "scan heartbeat stalled; republishing rank")
+			rt.recordLifecycle("scan", "", "warn", "engine", "scan heartbeat stalled; restarting scan")
 			if config.IsCoreSwingMode() {
 				now := time.Now().UTC()
 				rt.publishCoreSwingRank(ctx, now, false, string(rt.State()), nil)
 			}
+			go rt.scanSafe(ctx)
 		}
 	}
 }

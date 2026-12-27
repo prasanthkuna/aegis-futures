@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // AlgoOrderResponse is a USDⓈ-M Futures conditional (algo) order.
@@ -127,13 +128,28 @@ func (c *Client) CancelAlgoOrderByClientID(ctx context.Context, clientAlgoID str
 // OpenOrdersAndAlgo returns regular open orders plus open conditional algo
 // orders, with algo orders mapped onto OrderResponse.
 func (c *Client) OpenOrdersAndAlgo(ctx context.Context, symbol string) ([]OrderResponse, error) {
-	orders, err := c.OpenOrders(ctx, symbol)
-	if err != nil {
-		return nil, err
+	var (
+		orders   []OrderResponse
+		algos    []AlgoOrderResponse
+		orderErr error
+		algoErr  error
+		wg       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		orders, orderErr = c.OpenOrders(ctx, symbol)
+	}()
+	go func() {
+		defer wg.Done()
+		algos, algoErr = c.OpenAlgoOrders(ctx, symbol)
+	}()
+	wg.Wait()
+	if orderErr != nil {
+		return nil, orderErr
 	}
-	algos, err := c.OpenAlgoOrders(ctx, symbol)
-	if err != nil {
-		return nil, err
+	if algoErr != nil {
+		return nil, algoErr
 	}
 	return append(orders, AlgoOrdersAsOrders(algos)...), nil
 }

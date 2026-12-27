@@ -844,6 +844,17 @@ func (s *Store) AttributeClosedTrade(ctx context.Context, id int64, environment,
 	`, id, environment, accountKey)
 }
 
+// SetClosedTradeCohortIfEmpty tags a proven trade with its strategy cohort.
+func (s *Store) SetClosedTradeCohortIfEmpty(ctx context.Context, id int64, cohort string) error {
+	if s == nil || s.db == nil || id <= 0 || cohort == "" {
+		return nil
+	}
+	return s.db.Exec(ctx, `
+		UPDATE trades SET cohort = $2
+		WHERE id = $1 AND COALESCE(cohort,'') = ''
+	`, id, cohort)
+}
+
 // MarkUnmatchedUnscopedLegacy separates earlier unscoped test trades from the
 // current Demo book. It does not stamp them as Demo or live.
 func (s *Store) MarkUnmatchedUnscopedLegacy(ctx context.Context, before time.Time) error {

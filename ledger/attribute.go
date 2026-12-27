@@ -160,14 +160,18 @@ func MatchRoundTrip(t UnscopedClosedTrade, trips []ClosedRoundTrip) (ClosedRound
 		if normalizeSide(trip.Side) != wantSide {
 			continue
 		}
-		if math.Abs(trip.Quantity-t.Quantity) > math.Max(qtyTol, t.Quantity*1e-6) {
-			continue
-		}
 		if t.EntryOrderID > 0 && trip.EntryOrderID > 0 && t.EntryOrderID != trip.EntryOrderID {
 			continue
 		}
+		// Order IDs are stronger evidence than reconstructed quantity. Demo fill
+		// rounding can leave the ledger qty one lot away from the fill sum, and a
+		// leftover dust close can move the reconstructed exit without changing
+		// which Demo order opened the trade.
 		if t.EntryOrderID > 0 && trip.EntryOrderID == t.EntryOrderID {
 			hits = append(hits, trip)
+			continue
+		}
+		if math.Abs(trip.Quantity-t.Quantity) > math.Max(qtyTol, t.Quantity*1e-6) {
 			continue
 		}
 		if t.CloseOrderID > 0 && trip.CloseOrderID == t.CloseOrderID {

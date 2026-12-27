@@ -24,7 +24,8 @@ func TestDemoAttributionUsesExchangeFillsAndSeparatesEarlierUnscopedTrades(t *te
 	btc1Entry := time.Date(2026, 12, 26, 4, 26, 24, 0, time.UTC)
 	btc1Exit := time.Date(2026, 12, 26, 4, 26, 43, 0, time.UTC)
 	btc2Entry := time.Date(2026, 12, 26, 4, 31, 17, 0, time.UTC)
-	btc2Exit := time.Date(2026, 12, 26, 4, 34, 6, 0, time.UTC)
+	btc2Exit := time.Date(2026, 12, 26, 4, 31, 48, 0, time.UTC)
+	btc2Dust := time.Date(2026, 12, 26, 4, 34, 6, 0, time.UTC)
 	legacyExit := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
 
 	insert := func(tr ClosedTrade) {
@@ -47,7 +48,7 @@ func TestDemoAttributionUsesExchangeFillsAndSeparatesEarlierUnscopedTrades(t *te
 	})
 	insert(ClosedTrade{
 		Symbol: "BTCUSDT", Side: "SHORT", EntryTime: btc2Entry, ExitTime: btc2Exit,
-		EntryPrice: 49111.261111, ExitPrice: 48989.75, Quantity: 0.0072, Leverage: 5,
+		EntryPrice: 49111.261111, ExitPrice: 48989.75, Quantity: 0.0071, Leverage: 5,
 		GrossPnL: 0.87, Fees: 0.28, NetPnL: 0.59, Mode: "live",
 		EntryOrderID: 28751666511, CloseOrderID: 28751667452,
 	})
@@ -71,7 +72,7 @@ func TestDemoAttributionUsesExchangeFillsAndSeparatesEarlierUnscopedTrades(t *te
 		{Symbol: "BTCUSDT", Side: "SELL", Qty: 0.0020, Price: 49058.40, OrderID: 28751666511, Time: btc2Entry},
 		{Symbol: "BTCUSDT", Side: "BUY", Qty: 0.0012, Price: 48989.60, OrderID: 28751667452, Time: time.Date(2026, 12, 26, 4, 31, 41, 0, time.UTC)},
 		{Symbol: "BTCUSDT", Side: "BUY", Qty: 0.0059, Price: 48989.60, OrderID: 28751667452, Time: time.Date(2026, 12, 26, 4, 31, 41, 0, time.UTC)},
-		{Symbol: "BTCUSDT", Side: "BUY", Qty: 0.0001, Price: 49000.40, OrderID: 28751673837, Time: btc2Exit},
+		{Symbol: "BTCUSDT", Side: "BUY", Qty: 0.0001, Price: 49000.40, OrderID: 28751673837, Time: btc2Dust},
 	}
 	trips := ReconstructClosedRoundTrips(fills)
 	if len(trips) != 3 {
@@ -125,6 +126,7 @@ func TestDemoAttributionUsesExchangeFillsAndSeparatesEarlierUnscopedTrades(t *te
 	if len(demo) != 3 {
 		t.Fatalf("demo trades=%d want 3", len(demo))
 	}
+	foundTrade3 := false
 	for _, tr := range demo {
 		if tr.Environment != "demo" || tr.AccountKey != accountKey {
 			t.Fatalf("demo trade missing provenance: %+v", tr)
@@ -132,6 +134,12 @@ func TestDemoAttributionUsesExchangeFillsAndSeparatesEarlierUnscopedTrades(t *te
 		if tr.ExitTime.Before(provenStart) {
 			t.Fatalf("legacy trade leaked into demo list: %+v", tr)
 		}
+		if tr.Symbol == "BTCUSDT" && tr.Quantity == 0.0071 {
+			foundTrade3 = true
+		}
+	}
+	if !foundTrade3 {
+		t.Fatal("trade 3 BTCUSDT 0.0071 was not restored to Demo history")
 	}
 
 	_, _, _, _, unscoped, err := store.WindowedLedger(ctx, "demo", accountKey, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))

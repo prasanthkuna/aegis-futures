@@ -28,19 +28,22 @@ const (
 )
 
 type OpenPositionView struct {
-	Symbol          string  `json:"symbol"`
-	Side            Side    `json:"side"`
-	EntryPrice      float64 `json:"entryPrice"`
-	CurrentPrice    float64 `json:"currentPrice"`
-	Quantity        float64 `json:"quantity"`
-	Leverage        int     `json:"leverage"`
-	StopPrice       float64 `json:"stopPrice"`
-	TakeProfitPrice float64 `json:"takeProfitPrice"`
-	UnrealizedPnL   float64 `json:"unrealizedPnl"`
-	FeesSoFar       float64 `json:"feesSoFar"`
-	RMultiple       float64 `json:"rMultiple"`
-	TimeInTradeSec  int64   `json:"timeInTradeSec"`
-	GuardianStatus  string  `json:"guardianStatus"`
+	Symbol             string  `json:"symbol"`
+	Side               Side    `json:"side"`
+	EntryPrice         float64 `json:"entryPrice"`
+	CurrentPrice       float64 `json:"currentPrice"`
+	Quantity           float64 `json:"quantity"`
+	Leverage           int     `json:"leverage"`
+	StopPrice          float64 `json:"stopPrice"`
+	TakeProfitPrice    float64 `json:"takeProfitPrice"`
+	UnrealizedPnL      float64 `json:"unrealizedPnl"`
+	FeesSoFar          float64 `json:"feesSoFar"`
+	RMultiple          float64 `json:"rMultiple"`
+	TimeInTradeSec     int64   `json:"timeInTradeSec"`
+	GuardianStatus     string  `json:"guardianStatus"`
+	Verified           bool    `json:"verified"`
+	ExchangeVerified   bool    `json:"exchangeVerified"`
+	ProtectionVerified bool    `json:"protectionVerified"`
 }
 
 type PnLBucket struct {
