@@ -580,7 +580,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 	_ = db.QueryRow(ctx, `
 		SELECT COUNT(*) FROM trades t
 		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
-			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
 	`, mode, envFilter).Scan(&total)
 	rows, err := db.Query(ctx, `
 		SELECT t.id, t.symbol, t.side, t.entry_time, t.exit_time, t.entry_price, t.exit_price,
@@ -590,7 +590,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 		FROM trades t
 		LEFT JOIN orders o ON o.id = t.entry_order_id
 		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
-			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
 		ORDER BY t.exit_time DESC LIMIT $3 OFFSET $4
 	`, mode, envFilter, limit, offset)
 	if err != nil {
@@ -736,6 +736,7 @@ func (s *Service) RiskEvents(ctx context.Context, q *RiskEventsQuery) (*RiskEven
 			&e.Message, &e.ActionTaken, &e.Resolved); err != nil {
 			return nil, err
 		}
+		e.Message = binanceex.RedactSecrets(e.Message)
 		e.Title = alertTitle(e)
 		e.Count = 1
 		raw = append(raw, e)
@@ -1137,9 +1138,6 @@ func (s *Service) UpdateConfig(ctx context.Context, req *UpdateConfigRequest) (*
 	}
 	if err := loadBotConfig(ctx); err != nil {
 		return nil, err
-	}
-	if config.IsCoreSwingMode() {
-		config.EnforceCoreSwingSafety()
 	}
 	return s.CurrentConfig(ctx, &AdminAuth{Authorization: req.Authorization, XAegisAdminToken: req.XAegisAdminToken})
 }

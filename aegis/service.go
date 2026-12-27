@@ -80,14 +80,11 @@ func initService() (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	svc.cancel = cancel
 
+	config.SetCoreSwingMode(coreSwingEnabled(), aggressiveMode())
 	if err := loadBotConfig(ctx); err != nil {
 		log.Printf("bot_config load (defaults): %v", err)
 	}
-
-	config.SetCoreSwingMode(coreSwingEnabled(), aggressiveMode())
 	if config.IsCoreSwingMode() {
-		config.ApplyCoreSwingLiveConfig()
-		config.EnforceCoreSwingSafety()
 		uni.SetCoreOnly(true)
 		log.Printf("core swing mode ON (conservative=%v demo=%v symbols=%d)", !config.IsCoreSwingAggressive(), useTestnet(), len(config.CoreSwingSymbols()))
 	}

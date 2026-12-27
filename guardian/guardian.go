@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"encore.app/binanceex"
 	"encore.app/execution"
@@ -103,11 +104,11 @@ func matchingStop(orders []binanceex.OrderResponse, pos *InternalPosition) (bina
 	return binanceex.OrderResponse{}, false
 }
 
-func (g *Service) exchangePositions(ctx context.Context) ([]binanceex.PositionRisk, error) {
+func (g *Service) exchangePositions(ctx context.Context, symbol string) ([]binanceex.PositionRisk, error) {
 	if g.Client == nil {
 		return nil, fmt.Errorf("no_binance_client")
 	}
-	return g.Client.PositionRisk(ctx, "")
+	return g.Client.PositionRisk(ctx, symbol)
 }
 
 func nonZeroPositions(risks []binanceex.PositionRisk) []binanceex.PositionRisk {
@@ -131,23 +132,39 @@ func (g *Service) Verify(ctx context.Context, pos *InternalPosition) CheckResult
 		}
 		return CheckResult{OK: false, Details: "no_binance_client", Action: "pause"}
 	}
-	risks, err := g.exchangePositions(ctx)
-	if err != nil {
-		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
-	}
-	live := nonZeroPositions(risks)
-	// Account-wide openOrders/openAlgoOrders cost weight 40 each. When a
-	// position is already known, symbol-scoped reads are weight 1 and still
-	// prove the protective stop. Flat checks keep the account-wide book so a
-	// naked owned position cannot hide on another symbol.
+	// When a position is already known, keep every signed read on that symbol.
+	// Account-wide positionRisk / openOrders / openAlgoOrders are reserved for
+	// the flat check, where a naked owned position could hide on another symbol.
+	riskSymbol := ""
 	orderSymbol := ""
 	if pos != nil {
+		riskSymbol = pos.Symbol
 		orderSymbol = pos.Symbol
 	}
-	orders, err := g.Client.OpenOrdersAndAlgo(ctx, orderSymbol)
-	if err != nil {
-		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", err), Action: "pause", Transient: binanceex.IsTransientReadError(err)}
+	var (
+		risks    []binanceex.PositionRisk
+		orders   []binanceex.OrderResponse
+		riskErr  error
+		orderErr error
+		wg       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		risks, riskErr = g.exchangePositions(ctx, riskSymbol)
+	}()
+	go func() {
+		defer wg.Done()
+		orders, orderErr = g.Client.OpenOrdersAndAlgo(ctx, orderSymbol)
+	}()
+	wg.Wait()
+	if riskErr != nil {
+		return CheckResult{OK: false, Details: fmt.Sprintf("position_risk_err: %v", riskErr), Action: "pause", Transient: binanceex.IsTransientReadError(riskErr)}
 	}
+	if orderErr != nil {
+		return CheckResult{OK: false, Details: fmt.Sprintf("open_orders_err: %v", orderErr), Action: "pause", Transient: binanceex.IsTransientReadError(orderErr)}
+	}
+	live := nonZeroPositions(risks)
 
 	if pos == nil {
 		ownedLive := g.ownedLivePositions(live, orders)

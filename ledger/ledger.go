@@ -93,7 +93,7 @@ func (s *Store) InsertRiskEvent(ctx context.Context, severity, typ, symbol, mess
 	return s.db.Exec(ctx, `
 		INSERT INTO risk_events (severity, type, symbol, message, action_taken)
 		VALUES ($1, $2, $3, $4, $5)
-	`, severity, typ, symbol, message, action)
+	`, severity, typ, symbol, redactSecrets(message), action)
 }
 
 func (s *Store) ResolveRiskEvents(ctx context.Context, typ, symbol string) error {
@@ -216,6 +216,7 @@ func (s *Store) WindowedLedger(ctx context.Context, environment, accountKey stri
 		SELECT COUNT(*) FROM trades
 		WHERE exit_time IS NOT NULL AND exit_time >= $1
 			AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+			AND COALESCE(cohort,'') <> 'legacy_test'
 	`, since).Scan(&unscoped)
 	return
 }
@@ -795,9 +796,135 @@ func (s *Store) PersistVerifiedClose(ctx context.Context, positionID int64, t Cl
 // isNoRows reports an empty QueryRow result. database/sql returns sql.ErrNoRows,
 // but Encore's sqldb wraps it as a not_found error ("not_found: sql: no rows in
 // result set"), so a plain == comparison misses it on Encore Cloud.
+
+func (s *Store) ListUnscopedClosedTrades(ctx context.Context, since time.Time) ([]UnscopedClosedTrade, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT id, symbol, side, quantity, entry_price, COALESCE(exit_price,0), entry_time, exit_time,
+			COALESCE(entry_order_id,0), COALESCE(close_order_id,0)
+		FROM trades
+		WHERE exit_time IS NOT NULL AND exit_time >= $1
+			AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+			AND COALESCE(reconciliation_status, 'verified') IN ('', 'verified', 'VERIFIED')
+		ORDER BY exit_time ASC
+	`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnscopedClosedTrade
+	for rows.Next() {
+		var t UnscopedClosedTrade
+		if err := rows.Scan(&t.ID, &t.Symbol, &t.Side, &t.Quantity, &t.EntryPrice, &t.ExitPrice, &t.EntryTime, &t.ExitTime, &t.EntryOrderID, &t.CloseOrderID); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// AttributeClosedTrade stamps provenance only when the row is still unscoped.
+func (s *Store) AttributeClosedTrade(ctx context.Context, id int64, environment, accountKey string) error {
+	if s == nil || s.db == nil || id <= 0 || environment == "" || accountKey == "" {
+		return nil
+	}
+	if err := s.db.Exec(ctx, `
+		UPDATE trades
+		SET environment = $2, account_key = $3
+		WHERE id = $1 AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+	`, id, environment, accountKey); err != nil {
+		return err
+	}
+	return s.db.Exec(ctx, `
+		UPDATE pnl_ledger
+		SET environment = $2, account_key = $3
+		WHERE trade_id = $1 AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+	`, id, environment, accountKey)
+}
+
+// MarkUnmatchedUnscopedLegacy separates earlier unscoped test trades from the
+// current Demo book. It does not stamp them as Demo or live.
+func (s *Store) MarkUnmatchedUnscopedLegacy(ctx context.Context, before time.Time) error {
+	if s == nil || s.db == nil || before.IsZero() {
+		return nil
+	}
+	return s.db.Exec(ctx, `
+		UPDATE trades
+		SET cohort = 'legacy_test'
+		WHERE exit_time IS NOT NULL AND exit_time < $1
+			AND (COALESCE(environment,'') = '' OR COALESCE(account_key,'') = '')
+			AND COALESCE(cohort,'') = ''
+	`, before)
+}
+
+func (s *Store) ListClosedTradesForEnvironment(ctx context.Context, mode, environment string) ([]ClosedTrade, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT symbol, side, entry_time, exit_time, entry_price, exit_price, quantity, leverage,
+			gross_pnl, fees, funding, net_pnl, r_multiple, exit_reason, COALESCE(entry_reason,''), COALESCE(session,''), mode,
+			COALESCE(environment,''), COALESCE(account_key,'')
+		FROM trades
+		WHERE exit_time IS NOT NULL AND ($1 = '' OR mode = $1)
+			AND COALESCE(reconciliation_status, 'verified') IN ('', 'verified', 'VERIFIED')
+			AND ($2 = '' OR COALESCE(environment,'') = $2)
+		ORDER BY exit_time ASC
+	`, mode, environment)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClosedTrade
+	for rows.Next() {
+		var t ClosedTrade
+		var exitPx sql.NullFloat64
+		if err := rows.Scan(&t.Symbol, &t.Side, &t.EntryTime, &t.ExitTime, &t.EntryPrice, &exitPx, &t.Quantity, &t.Leverage,
+			&t.GrossPnL, &t.Fees, &t.Funding, &t.NetPnL, &t.RMultiple, &t.ExitReason, &t.Playbook, &t.Session, &t.Mode,
+			&t.Environment, &t.AccountKey); err != nil {
+			return nil, err
+		}
+		if exitPx.Valid {
+			t.ExitPrice = exitPx.Float64
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func isNoRows(err error) bool {
 	if err == nil {
 		return false
 	}
 	return errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows in result set")
+}
+
+func redactSecrets(s string) string {
+	if s == "" {
+		return s
+	}
+	lower := strings.ToLower(s)
+	out := s
+	searchFrom := 0
+	for {
+		i := strings.Index(lower[searchFrom:], "signature=")
+		if i < 0 {
+			return out
+		}
+		i += searchFrom
+		j := i + len("signature=")
+		k := j
+		for k < len(out) {
+			c := out[k]
+			if c == '&' || c == '"' || c == ' ' || c == '\n' {
+				break
+			}
+			k++
+		}
+		out = out[:j] + "REDACTED" + out[k:]
+		lower = strings.ToLower(out)
+		searchFrom = j + len("REDACTED")
+	}
 }

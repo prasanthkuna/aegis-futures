@@ -668,6 +668,9 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 		if _, err := rt.Binance.LoadAccountBuckets(ctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
 			return fmt.Errorf("startup account-bucket read failed: %w", err)
 		}
+		if err := rt.attributeProvenDemoTrades(ctx); err != nil {
+			log.Printf("demo trade attribution: %v", err)
+		}
 	}
 
 	res := rt.Guardian.Verify(ctx, rt.OpenPosition())

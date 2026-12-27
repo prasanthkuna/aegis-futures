@@ -312,14 +312,14 @@ func (s *Service) PositionLive(ctx context.Context, h *AdminAuth) (*PositionLive
 	leverage := 0
 	marginType := ""
 	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
-		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, ""); err == nil {
+		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
 			nonzero := 0
 			for _, r := range risks {
 				amount, e := strconv.ParseFloat(r.PositionAmt, 64)
 				if e != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
 					return nil, &errs.Error{Code: errs.Unavailable, Message: "Invalid exchange position amount"}
 				}
-				if amount != 0 {
+				if r.Symbol == pos.Symbol && amount != 0 {
 					nonzero++
 				}
 			}

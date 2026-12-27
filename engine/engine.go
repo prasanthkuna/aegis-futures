@@ -315,6 +315,27 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 			if inFlight {
 				continue
 			}
+			if posCopy == nil && rt.Ledger != nil {
+				if dbPos, err := rt.Ledger.LoadOpenPositionForMode(ctx, false); err == nil && dbPos != nil {
+					side := model.SideLong
+					if dbPos.Side == string(model.SideShort) {
+						side = model.SideShort
+					}
+					restored := &guardian.InternalPosition{
+						ID: dbPos.ID, Symbol: dbPos.Symbol, Side: side, Quantity: dbPos.Quantity, RemainingQty: dbPos.RemainingQty,
+						EntryPrice: dbPos.EntryPrice, StopPrice: dbPos.StopPrice, TakeProfitPrice: dbPos.TakeProfitPrice,
+						HasStop: dbPos.HasStop, StopOrderID: dbPos.StopOrderID, TPOrderID: dbPos.TPOrderID,
+						EntryTime: dbPos.OpenedAt.UnixMilli(), Playbook: dbPos.Playbook, Paper: dbPos.Paper,
+						RiskUSD: dbPos.RiskUSD, Fees: dbPos.Fees, Status: dbPos.Status, Unprotected: dbPos.Unprotected,
+						ExitPhase: "PROTECTED", EntryOrderID: dbPos.EntryOrderID, EntryClientOrderID: dbPos.EntryClientOrderID,
+						CloseOrderID: dbPos.CloseOrderID, CloseClientOrderID: dbPos.CloseClientOrderID,
+					}
+					rt.setOpenPos(restored)
+					pos = restored
+					cp := *restored
+					posCopy = &cp
+				}
+			}
 			if posCopy != nil && (posCopy.Paper || posCopy.Status == "reconciling" || posCopy.Status == "stop_placing") {
 				continue
 			}

@@ -1452,6 +1452,37 @@ func (s *Service) confirmClosePosition(ctx context.Context, symbol string, befor
 	return qty, err
 }
 
+
+func (s *Service) openOwnedOrderBook(ctx context.Context) ([]binanceex.OrderResponse, []binanceex.AlgoOrderResponse, error) {
+	if s == nil || s.Client == nil {
+		return nil, nil, fmt.Errorf("binance client not configured")
+	}
+	syms := s.OwnedSymbols()
+	if len(syms) == 0 {
+		orders, err := s.Client.OpenOrders(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		algos, err := s.Client.OpenAlgoOrders(ctx, "")
+		return orders, algos, err
+	}
+	var orders []binanceex.OrderResponse
+	var algos []binanceex.AlgoOrderResponse
+	for _, sym := range syms {
+		part, err := s.Client.OpenOrders(ctx, sym)
+		if err != nil {
+			return nil, nil, err
+		}
+		orders = append(orders, part...)
+		apart, err := s.Client.OpenAlgoOrders(ctx, sym)
+		if err != nil {
+			return nil, nil, err
+		}
+		algos = append(algos, apart...)
+	}
+	return orders, algos, nil
+}
+
 // FlattenAll flattens only Aegis-owned positions and cancels only Aegis orders.
 func (s *Service) FlattenAll(ctx context.Context) error {
 	return s.FlattenOwned(ctx)
@@ -1463,11 +1494,7 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 	if s.Client == nil {
 		return fmt.Errorf("binance client not configured")
 	}
-	orders, err := s.Client.OpenOrders(ctx, "")
-	if err != nil {
-		return err
-	}
-	algos, err := s.Client.OpenAlgoOrders(ctx, "")
+	orders, algos, err := s.openOwnedOrderBook(ctx)
 	if err != nil {
 		return err
 	}
@@ -1518,8 +1545,7 @@ func (s *Service) FlattenOwned(ctx context.Context) error {
 			left++
 			_ = s.EmergencyFlatten(ctx, sym, side, qty)
 		}
-		open, _ := s.Client.OpenOrders(ctx, "")
-		openAlgo, _ := s.Client.OpenAlgoOrders(ctx, "")
+		open, openAlgo, _ := s.openOwnedOrderBook(ctx)
 		aegisLeft := 0
 		for _, o := range open {
 			if !IsAegisClientOrderID(o.ClientOrderID) {

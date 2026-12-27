@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,6 +23,11 @@ type Client struct {
 	Filters    *FilterCache
 	limiter    *ipLimiter
 	cache      *readCache
+
+	bucketsMu    sync.Mutex
+	bucketsAt    time.Time
+	buckets      AccountBuckets
+	bucketsStart int64
 }
 
 func NewClient(key, secret string, testnet bool) *Client {
@@ -36,10 +42,11 @@ func NewClientWithNetwork(key, secret string, net Network) *Client {
 		httpClient: &http.Client{
 			Timeout: 8 * time.Second,
 			Transport: &http.Transport{
-				Proxy:               http.ProxyFromEnvironment,
-				MaxIdleConns:        32,
-				MaxIdleConnsPerHost: 8,
-				IdleConnTimeout:     30 * time.Second,
+				Proxy:                 http.ProxyFromEnvironment,
+				MaxIdleConns:          32,
+				MaxIdleConnsPerHost:   8,
+				IdleConnTimeout:       30 * time.Second,
+				ResponseHeaderTimeout: 8 * time.Second,
 			},
 		},
 		Filters: NewFilterCache(),
@@ -210,14 +217,16 @@ func (c *Client) do(ctx context.Context, method, path string, signed bool, param
 			// short dashboard deadline cannot cancel a shared guardian fetch.
 			fctx, cancel := context.WithTimeout(context.Background(), defaultReadWait)
 			defer cancel()
-			return c.doOnce(fctx, method, path, signed, params)
+			body, err := c.doOnce(fctx, method, path, signed, params)
+			return body, RedactError(err)
 		})
 	}
 	body, err := c.doOnce(ctx, method, path, signed, params)
 	if err == nil && method != http.MethodGet {
 		c.cache.invalidate()
+		c.invalidateBuckets()
 	}
-	return body, err
+	return body, RedactError(err)
 }
 
 func (c *Client) doOnce(ctx context.Context, method, path string, signed bool, params url.Values) ([]byte, error) {
@@ -255,7 +264,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, signed bool, p
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, RedactError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
@@ -507,21 +516,37 @@ func (c *Client) UserTrades(ctx context.Context, symbol string, orderID int64) (
 }
 
 func (c *Client) UserTradesSince(ctx context.Context, symbol string, orderID, startTimeMs int64) ([]UserTrade, error) {
-	p := url.Values{}
-	p.Set("symbol", symbol)
-	if orderID > 0 {
-		p.Set("orderId", strconv.FormatInt(orderID, 10))
+	var all []UserTrade
+	start := startTimeMs
+	for page := 0; page < 20; page++ {
+		p := url.Values{}
+		p.Set("symbol", symbol)
+		if orderID > 0 {
+			p.Set("orderId", strconv.FormatInt(orderID, 10))
+		}
+		if start > 0 {
+			p.Set("startTime", strconv.FormatInt(start, 10))
+		}
+		p.Set("limit", "1000")
+		body, err := c.Get(ctx, "/fapi/v1/userTrades", true, p)
+		if err != nil {
+			return nil, err
+		}
+		var rows []UserTrade
+		if err := json.Unmarshal(body, &rows); err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		if orderID > 0 || len(rows) < 1000 {
+			return all, nil
+		}
+		last := rows[len(rows)-1].Time
+		if last <= start {
+			return nil, fmt.Errorf("userTrades pagination stalled at %d", last)
+		}
+		start = last + 1
 	}
-	if startTimeMs > 0 {
-		p.Set("startTime", strconv.FormatInt(startTimeMs, 10))
-	}
-	p.Set("limit", "1000")
-	body, err := c.Get(ctx, "/fapi/v1/userTrades", true, p)
-	if err != nil {
-		return nil, err
-	}
-	var out []UserTrade
-	return out, json.Unmarshal(body, &out)
+	return nil, fmt.Errorf("userTrades window exceeded pagination cap")
 }
 
 // AllOrdersSince returns recent USDⓈ-M orders for symbol, including filled,
@@ -600,9 +625,36 @@ func (c *Client) IncomeWindow(ctx context.Context, symbol, incomeType string, st
 	return out, json.Unmarshal(body, &out)
 }
 
+const accountBucketsTTL = 10 * time.Second
+
+func (c *Client) invalidateBuckets() {
+	if c == nil {
+		return
+	}
+	c.bucketsMu.Lock()
+	c.bucketsAt = time.Time{}
+	c.bucketsMu.Unlock()
+}
+
 // LoadAccountBuckets reads wallet, margin, unrealized PnL, and income buckets
 // as distinct exchange fields. It never collapses them into ending balance.
 func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (AccountBuckets, error) {
+	if c != nil {
+		c.bucketsMu.Lock()
+		if !c.bucketsAt.IsZero() && time.Since(c.bucketsAt) < accountBucketsTTL && c.bucketsStart == startTimeMs {
+			out := c.buckets
+			c.bucketsMu.Unlock()
+			return out, nil
+		}
+		// Dashboard polls pass a moving 30-day start. Reuse a fresh snapshot
+		// instead of paging /income on every guardian-adjacent read.
+		if !c.bucketsAt.IsZero() && time.Since(c.bucketsAt) < accountBucketsTTL && startTimeMs > 0 && c.bucketsStart > 0 && abs64(startTimeMs-c.bucketsStart) < 15_000 {
+			out := c.buckets
+			c.bucketsMu.Unlock()
+			return out, nil
+		}
+		c.bucketsMu.Unlock()
+	}
 	var out AccountBuckets
 	acct, err := c.Account(ctx)
 	if err != nil {
@@ -638,7 +690,21 @@ func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (Acc
 			out.Transfers += v
 		}
 	}
+	if c != nil {
+		c.bucketsMu.Lock()
+		c.buckets = out
+		c.bucketsAt = time.Now()
+		c.bucketsStart = startTimeMs
+		c.bucketsMu.Unlock()
+	}
 	return out, nil
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func ParseFloat(s string) float64 {
