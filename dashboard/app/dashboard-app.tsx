@@ -320,7 +320,18 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
         </div> : <div className="actions"><button className="button secondary" onClick={() => setSignInOpen(true)}>Sign in to use controls</button><span className="small">Start, pause and kill require an operator session.</span></div>}
       </Card>
       <Card eyebrow="RECONCILIATION" title="Money check">
-        <p>{summary?.reconciliationVerified ? "Same-period reconciliation available." : "Not verified: some trade records are not bound to this exchange account. Totals below still use the same 30-day window."}</p><Detail label="Compare 30-day totals"><div className="metrics-grid compact">
+        <p>{summary?.reconciliationNote || (summary?.reconciliationVerified ? "Same-period reconciliation available." : summary?.ledgerVerified === false ? "Not verified: some trade records are not bound to this exchange account. Totals below still use the same 30-day window." : "Not verified: the 30-day exchange totals and the closed-trade ledger do not yet match. The difference is shown below and is not hidden.")}</p>
+        <div className="metrics-grid compact">
+          <Metric label="Earlier test realized" v={money(summary?.incomeVerified ? summary.earlierActivity?.realizedPnl : undefined)} sign={summary?.earlierActivity?.realizedPnl} />
+          <Metric label="Earlier test fees" v={money(summary?.incomeVerified ? summary.earlierActivity?.feesPaid : undefined)} />
+          <Metric label="Earlier test net" v={money(summary?.incomeVerified ? summary.earlierActivity?.netPnlAfterFees : undefined)} sign={summary?.earlierActivity?.netPnlAfterFees} />
+          <Metric label="Strategy-window net" v={money(summary?.incomeVerified ? summary.strategyExchange?.netPnlAfterFees : undefined)} sign={summary?.strategyExchange?.netPnlAfterFees} />
+          <Metric label="Open position fees" v={money(summary?.openPositionFees)} />
+          <Metric label="Open position funding" v={money(summary?.incomeVerified ? summary.openPositionFunding : undefined)} sign={summary?.openPositionFunding} />
+          <Metric label="Leftover fill realized" v={money(summary?.leftoverFillRealized)} sign={summary?.leftoverFillRealized} />
+          <Metric label="Leftover fill fees" v={money(summary?.leftoverFillFees)} />
+        </div>
+        <Detail label="Compare 30-day totals"><div className="metrics-grid compact">
           <Metric label={`Exchange ${L.realized}`} v={money(summary?.incomeVerified ? summary.exchange?.realizedPnl : undefined)} sign={summary?.exchange?.realizedPnl} />
           <Metric label={`Ledger ${L.realized}`} v={money(summary?.ledger ? summary.ledger.realizedPnl : undefined)} sign={summary?.ledger?.realizedPnl} />
           <Metric label={L.reconRealized} v={money(summary?.reconciliation ? summary.reconciliation.realizedPnl : undefined)} sign={summary?.reconciliation?.realizedPnl} />
@@ -329,6 +340,8 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
           <Metric label={`Ledger ${L.fees}`} v={money(summary?.ledger ? summary.ledger.feesPaid : undefined)} />
           <Metric label={`Exchange ${L.funding}`} v={money(summary?.incomeVerified ? summary.exchange?.fundingPaid : undefined)} />
           <Metric label={`Ledger ${L.funding}`} v={money(summary?.ledger ? summary.ledger.fundingPaid : undefined)} />
+          <Metric label="Strategy realized difference" v={money(summary?.strategyReconciliation ? summary.strategyReconciliation.realizedPnl : undefined)} sign={summary?.strategyReconciliation?.realizedPnl} />
+          <Metric label="Strategy net difference" v={money(summary?.strategyReconciliation ? summary.strategyReconciliation.netPnl : undefined)} sign={summary?.strategyReconciliation?.netPnl} />
         </div></Detail>
       </Card>
       <Card title="Research & performance"><p>Compare historical strategy tests separately from actual account results. A historical edge is not a forecast.</p><Link className="text-link" href="/scorecard">Open research scorecard</Link></Card>

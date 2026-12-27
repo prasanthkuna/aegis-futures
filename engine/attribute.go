@@ -12,7 +12,7 @@ import (
 
 // Proven Demo userTrade window from the attached 26 Dec 2026 exchange fills.
 // Earlier income on 25 Dec is treated as separate test activity.
-var demoProvenFillStart = time.Date(2026, 12, 26, 4, 14, 0, 0, time.UTC)
+var demoProvenFillStart = config.DemoProvenFillStart
 
 func (rt *Runtime) attributeProvenDemoTrades(ctx context.Context) error {
 	if rt == nil || rt.Ledger == nil || rt.Binance == nil || !rt.Binance.HasCredentials() {

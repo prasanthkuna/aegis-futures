@@ -52,6 +52,14 @@ export type Summary = {
   exchange?: PnLBucket;
   ledger?: PnLBucket;
   reconciliation?: ReconciliationDelta;
+  earlierActivity?: PnLBucket;
+  strategyExchange?: PnLBucket;
+  strategyReconciliation?: ReconciliationDelta;
+  openPositionFees?: number;
+  openPositionFunding?: number;
+  leftoverFillRealized?: number;
+  leftoverFillFees?: number;
+  reconciliationNote?: string;
 };
 
 export type ScoreComponents = {

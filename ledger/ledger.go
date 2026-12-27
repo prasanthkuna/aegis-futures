@@ -221,6 +221,35 @@ func (s *Store) WindowedLedger(ctx context.Context, environment, accountKey stri
 	return
 }
 
+// ListBoundClosedTrades returns closed trades already stamped to this exchange account.
+func (s *Store) ListBoundClosedTrades(ctx context.Context, environment, accountKey string, since time.Time) ([]ClosedTrade, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT symbol, side, quantity, COALESCE(gross_pnl,0), COALESCE(fees,0), COALESCE(funding,0), COALESCE(net_pnl,0),
+			COALESCE(entry_order_id,0), COALESCE(close_order_id,0)
+		FROM trades
+		WHERE exit_time IS NOT NULL AND exit_time >= $1
+			AND environment = $2 AND account_key = $3
+			AND COALESCE(reconciliation_status, 'verified') IN ('', 'verified', 'VERIFIED')
+		ORDER BY exit_time ASC
+	`, since, environment, accountKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClosedTrade
+	for rows.Next() {
+		var t ClosedTrade
+		if err := rows.Scan(&t.Symbol, &t.Side, &t.Quantity, &t.GrossPnL, &t.Fees, &t.Funding, &t.NetPnL, &t.EntryOrderID, &t.CloseOrderID); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CumulativeNetPnL(ctx context.Context, mode string) (net, fees, funding float64, err error) {
 	if s == nil || s.db == nil {
 		return 0, 0, 0, nil

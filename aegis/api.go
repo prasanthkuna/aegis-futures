@@ -12,6 +12,7 @@ import (
 
 	"encore.app/binanceex"
 	"encore.app/config"
+	"encore.app/guardian"
 	"encore.app/model"
 	"encore.app/strategy"
 	"encore.dev/beta/errs"
@@ -454,7 +455,7 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 		return nil, err
 	}
 	var cancel context.CancelFunc
-	ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	pos := s.rt.OpenPosition()
 	if pos == nil {
@@ -508,8 +509,15 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 	}
 	verified := pos.Paper
 	exchangeVerified := pos.Paper
+	protectionVerified := pos.Paper
+	fees := pos.Fees
+	qty := pos.Quantity
+	if pos.RemainingQty > 0 {
+		qty = pos.RemainingQty
+	}
 	if !pos.Paper && s.rt.Execution != nil && s.rt.Execution.Client != nil && s.rt.Execution.Client.HasCredentials() {
-		if risks, err := s.rt.Execution.Client.PositionRisk(ctx, pos.Symbol); err == nil {
+		client := s.rt.Execution.Client
+		if risks, err := client.PositionRisk(ctx, pos.Symbol); err == nil {
 			for _, r := range risks {
 				if r.Symbol == pos.Symbol && parseFloat(r.PositionAmt) != 0 {
 					exchangeVerified = true
@@ -523,6 +531,19 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 		} else {
 			guard = "unverified"
 		}
+		if exchangeVerified {
+			if orders, err := client.OpenOrdersAndAlgo(ctx, pos.Symbol); err == nil {
+				protectionVerified = openPositionProtected(orders, pos, qty)
+				if !protectionVerified {
+					guard = "stop_missing"
+				}
+			}
+		}
+		if fees <= 0 && pos.EntryOrderID > 0 {
+			if fee, ok := entryFeesFromExchange(ctx, client, pos.Symbol, pos.EntryOrderID); ok {
+				fees = fee
+			}
+		}
 	}
 	if riskUSD > 0 {
 		rMult = upnl / riskUSD
@@ -531,9 +552,37 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 		Symbol: pos.Symbol, Side: pos.Side, EntryPrice: pos.EntryPrice,
 		CurrentPrice: st.LastPrice, Quantity: pos.Quantity, Leverage: live.MaxLeverage,
 		StopPrice: pos.StopPrice, TakeProfitPrice: pos.TakeProfitPrice,
-		UnrealizedPnL: upnl, RMultiple: rMult, TimeInTradeSec: secs, GuardianStatus: guard,
-		Verified: verified, ExchangeVerified: exchangeVerified,
+		UnrealizedPnL: upnl, FeesSoFar: fees, RMultiple: rMult, TimeInTradeSec: secs, GuardianStatus: guard,
+		Verified: verified, ExchangeVerified: exchangeVerified, ProtectionVerified: protectionVerified,
 	}}}, nil
+}
+
+func openPositionProtected(orders []binanceex.OrderResponse, pos *guardian.InternalPosition, qty float64) bool {
+	if pos == nil || !pos.HasStop || pos.StopOrderID <= 0 {
+		return false
+	}
+	for _, o := range orders {
+		correctSide := (pos.Side == model.SideLong && o.Side == "SELL") || (pos.Side == model.SideShort && o.Side == "BUY")
+		if o.OrderID == pos.StopOrderID && o.Symbol == pos.Symbol && (o.Type == "STOP_MARKET" || o.Type == "STOP") && correctSide && (o.ClosePosition || (o.ReduceOnly && parseFloat(o.OrigQty) >= qty)) && parseFloat(o.StopPrice) > 0 && math.Abs(parseFloat(o.StopPrice)-pos.StopPrice) <= math.Max(pos.StopPrice*1e-8, 1e-10) {
+			return true
+		}
+	}
+	return false
+}
+
+func entryFeesFromExchange(ctx context.Context, client *binanceex.Client, symbol string, orderID int64) (float64, bool) {
+	if client == nil || symbol == "" || orderID <= 0 {
+		return 0, false
+	}
+	rows, err := client.UserTrades(ctx, symbol, orderID)
+	if err != nil || len(rows) == 0 {
+		return 0, false
+	}
+	fees := 0.0
+	for _, tr := range rows {
+		fees += math.Abs(binanceParse(tr.Commission))
+	}
+	return fees, true
 }
 
 type ClosedTrade struct {

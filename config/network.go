@@ -6,6 +6,10 @@ import "time"
 // during which testnet/demo trading has no daily trade-count cap.
 var DemoDailyCapRemovedUntil = time.Date(2027, 1, 2, 23, 59, 59, 0, time.UTC)
 
+// DemoProvenFillStart is the first proven 26 Dec 2026 Demo strategy fill.
+// Income before this instant is earlier test activity and stays visible.
+var DemoProvenFillStart = time.Date(2026, 12, 26, 4, 14, 0, 0, time.UTC)
+
 var demoNetwork bool
 
 // SetDemoNetwork records whether the process is wired to Binance Demo/testnet.

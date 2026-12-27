@@ -667,8 +667,10 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 	if rt.Binance.HasCredentials() {
 		bctx, bcancel := context.WithTimeout(ctx, 12*time.Second)
 		if _, err := rt.Binance.LoadAccountBuckets(bctx, time.Now().Add(-30*24*time.Hour).UnixMilli()); err != nil {
-			bcancel()
-			return fmt.Errorf("startup account-bucket read failed: %w", err)
+			// Income totals are not required to resume a previously running bot.
+			// Position and protection are verified below. A failed bucket read
+			// must not invent a pause when the operator did not pause or kill.
+			log.Printf("startup account-bucket read failed: %v", err)
 		}
 		bcancel()
 		actx, acancel := context.WithTimeout(ctx, 12*time.Second)

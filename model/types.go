@@ -100,4 +100,12 @@ type DashboardSummary struct {
 	Exchange                 PnLBucket           `json:"exchange"`
 	Ledger                   PnLBucket           `json:"ledger"`
 	Reconciliation           ReconciliationDelta `json:"reconciliation"`
+	EarlierActivity          PnLBucket           `json:"earlierActivity"`
+	StrategyExchange         PnLBucket           `json:"strategyExchange"`
+	StrategyReconciliation   ReconciliationDelta `json:"strategyReconciliation"`
+	OpenPositionFees         float64             `json:"openPositionFees"`
+	OpenPositionFunding      float64             `json:"openPositionFunding"`
+	LeftoverFillRealized     float64             `json:"leftoverFillRealized"`
+	LeftoverFillFees         float64             `json:"leftoverFillFees"`
+	ReconciliationNote       string              `json:"reconciliationNote,omitempty"`
 }

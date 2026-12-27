@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"encore.app/config"
 )
 
 type Client struct {
@@ -144,6 +146,15 @@ type AccountBuckets struct {
 	Commission      float64
 	Funding         float64
 	Transfers       float64
+
+	EarlierRealizedPnL      float64
+	EarlierCommission       float64
+	EarlierFunding          float64
+	StrategyRealizedPnL     float64
+	StrategyCommission      float64
+	StrategyFunding         float64
+	StrategyFundingBySymbol map[string]float64
+	StrategySymbols         []string
 }
 
 type PositionRisk struct {
@@ -642,14 +653,14 @@ func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (Acc
 	if c != nil {
 		c.bucketsMu.Lock()
 		if !c.bucketsAt.IsZero() && time.Since(c.bucketsAt) < accountBucketsTTL && c.bucketsStart == startTimeMs {
-			out := c.buckets
+			out := cloneAccountBuckets(c.buckets)
 			c.bucketsMu.Unlock()
 			return out, nil
 		}
 		// Dashboard polls pass a moving 30-day start. Reuse a fresh snapshot
 		// instead of paging /income on every guardian-adjacent read.
 		if !c.bucketsAt.IsZero() && time.Since(c.bucketsAt) < accountBucketsTTL && startTimeMs > 0 && c.bucketsStart > 0 && abs64(startTimeMs-c.bucketsStart) < 15_000 {
-			out := c.buckets
+			out := cloneAccountBuckets(c.buckets)
 			c.bucketsMu.Unlock()
 			return out, nil
 		}
@@ -674,30 +685,78 @@ func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (Acc
 	if err != nil {
 		return out, err
 	}
+	cutoff := config.DemoProvenFillStart.UnixMilli()
+	splitDemo := c != nil && c.net.Testnet
+	seenSymbols := map[string]bool{}
+	if splitDemo {
+		out.StrategyFundingBySymbol = map[string]float64{}
+	}
 	for _, rec := range rows {
 		v, err := strconv.ParseFloat(strings.TrimSpace(rec.Income), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return AccountBuckets{}, fmt.Errorf("invalid income amount")
 		}
+		earlier := splitDemo && rec.Time > 0 && rec.Time < cutoff
 		switch rec.IncomeType {
 		case "REALIZED_PNL":
 			out.RealizedPnL += v
+			if earlier {
+				out.EarlierRealizedPnL += v
+			} else {
+				out.StrategyRealizedPnL += v
+			}
 		case "COMMISSION":
 			out.Commission += v
+			if earlier {
+				out.EarlierCommission += v
+			} else {
+				out.StrategyCommission += v
+			}
 		case "FUNDING_FEE":
 			out.Funding += v
+			if earlier {
+				out.EarlierFunding += v
+			} else {
+				out.StrategyFunding += v
+				if splitDemo && rec.Symbol != "" {
+					out.StrategyFundingBySymbol[rec.Symbol] += v
+				}
+			}
 		case "TRANSFER":
 			out.Transfers += v
 		}
+		if splitDemo && !earlier && rec.Symbol != "" && !seenSymbols[rec.Symbol] {
+			seenSymbols[rec.Symbol] = true
+			out.StrategySymbols = append(out.StrategySymbols, rec.Symbol)
+		}
+	}
+	if !splitDemo {
+		out.StrategyRealizedPnL = out.RealizedPnL
+		out.StrategyCommission = out.Commission
+		out.StrategyFunding = out.Funding
 	}
 	if c != nil {
 		c.bucketsMu.Lock()
-		c.buckets = out
+		c.buckets = cloneAccountBuckets(out)
 		c.bucketsAt = time.Now()
 		c.bucketsStart = startTimeMs
 		c.bucketsMu.Unlock()
 	}
 	return out, nil
+}
+
+func cloneAccountBuckets(in AccountBuckets) AccountBuckets {
+	out := in
+	if in.StrategyFundingBySymbol != nil {
+		out.StrategyFundingBySymbol = make(map[string]float64, len(in.StrategyFundingBySymbol))
+		for k, v := range in.StrategyFundingBySymbol {
+			out.StrategyFundingBySymbol[k] = v
+		}
+	}
+	if in.StrategySymbols != nil {
+		out.StrategySymbols = append([]string(nil), in.StrategySymbols...)
+	}
+	return out
 }
 
 func abs64(v int64) int64 {

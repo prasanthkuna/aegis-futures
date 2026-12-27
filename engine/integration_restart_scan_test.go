@@ -80,6 +80,7 @@ func TestRestartWithOpenDemoPositionKeepsScanningDuringSlowReads(t *testing.T) {
 	rt := newLiveRuntime(t, db, execClient, marketClient)
 	rt.Environment = "demo"
 	rt.AccountKey = "restart-scan"
+	persistControlFlags(t, rt.Ledger, false, false)
 	rt.Universe.SetCoreOnly(true)
 	seedCoreSwingMarket(t, rt, marketClient)
 
