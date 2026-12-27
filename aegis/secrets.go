@@ -1,5 +1,11 @@
 package aegis
 
+import (
+	"strings"
+
+	"encore.app/config"
+)
+
 // Required Encore Cloud secrets. Set via Encore dashboard or:
 // encore secret set --type prod,dev <Name>
 var secrets struct {
@@ -12,6 +18,7 @@ var secrets struct {
 	AegisPaperMode      string
 	AegisEnv            string
 	AegisAdminToken     string
+	XBearerToken        string
 }
 
 func binanceAPIKey() string        { return secrets.BinanceAPIKey }
@@ -49,4 +56,15 @@ func aggressiveMode() bool {
 func paperModeEnabled() bool {
 	v := secrets.AegisPaperMode
 	return v == "true" || v == "1"
+}
+
+func xBearerToken() string {
+	return strings.TrimSpace(secrets.XBearerToken)
+}
+
+func polarTradingMode() string {
+	if config.IsPolarMode() {
+		return config.TradingModePolarShort
+	}
+	return config.Live.Get().TradingMode
 }

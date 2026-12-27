@@ -4,10 +4,10 @@ const routes = ['/', '/strategy', '/scorecard','/position','/history','/safety',
 const widths = [320,390,768,1440];
 const iso = new Date().toISOString();
 const summary = {mode:'demo',testnet:true,accountVerified:true,ledgerVerified:false,reconciliationVerified:false,equity:512.28,exchangeWalletBalance:500,availableMargin:450,openPnl:12.28,hasOpenPosition:true,killSwitchActive:false};
-const status = {state:'IN_POSITION',paperMode:false,testnet:true,armed:true,tradingEnabled:true,tradingMode:'core_swing',universeSize:20};
+const status = {state:'IN_POSITION',paperMode:false,testnet:true,armed:true,tradingEnabled:true,tradingMode:'polar_short',universeSize:20};
 const pos = {symbol:'BTCUSDT',side:'LONG',entryPrice:90000,markPrice:91000,stopPrice:89000,takeProfitPrice:94000,liquidationPrice:72000,unrealizedPnl:12.28,leverage:5,marginType:'ISOLATED',remainingQty:.01228,riskUsd:5,guardianStatus:'active',exchangeVerified:true,protectionVerified:true,maxHoldSeconds:129600,heldSeconds:1400,adlVerified:true,adlQuantile:0,playbook:'S4_SQUEEZE_LIBERAL'};
 const data = {
- '/dashboard/summary':summary, '/status':status,'/position/live':{hasPosition:true,verified:true,position:pos},'/signals':{heartbeat:{lastScanAt:iso,marketDataHealthy:true,symbolsScanned:20},signals:[]},'/risk-events':{events:[]},'/config/current':{activeCapitalUsd:500,riskPerTradeUsd:5,maxTradesPerDay:0,configuredMaxTradesPerDay:4,dailyHardStopUsd:15,weeklyHardStopUsd:40,maxLeverage:5,maxOpenPositions:1,testnet:true,dailyTradeCapActive:false},'/signals/session':{tradesToday:3,maxTradesPerDay:0,session:'CORE_1H'},'/strategy/radar':{items:[{symbol:'BTCUSDT',playbook:'S4_SQUEEZE_LIBERAL',readiness:75,ruleChecks:[],price:91000,side:'LONG',waitReason:'waiting_range_break',cohort:'core_validated',nextBarCheck:iso}],universeSize:20}, '/research/tournament':{available:false,reason:'No report generated',candidates:['S4','EMA']},'/trades/closed':{trades:[{id:1,symbol:'BTCUSDT',side:'LONG',exitTime:iso,netPnl:5.21,grossPnl:6,fees:.79,funding:0,quantity:.01,exitReason:'core_tp_rr',mode:'live'}]},'/signals/feed':{events:[]}
+ '/dashboard/summary':summary, '/status':status,'/position/live':{hasPosition:true,verified:true,position:pos},'/signals':{heartbeat:{lastScanAt:iso,marketDataHealthy:true,symbolsScanned:20},signals:[]},'/risk-events':{events:[]},'/config/current':{activeCapitalUsd:500,riskPerTradeUsd:5,maxTradesPerDay:0,configuredMaxTradesPerDay:4,dailyHardStopUsd:15,weeklyHardStopUsd:40,maxLeverage:5,maxOpenPositions:1,testnet:true,dailyTradeCapActive:false},'/signals/session':{tradesToday:3,maxTradesPerDay:0,session:'CORE_1H'},'/strategy/radar':{items:[{symbol:'BTCUSDT',playbook:'S4_SQUEEZE_LIBERAL',readiness:75,ruleChecks:[],price:91000,side:'LONG',waitReason:'waiting_range_break',cohort:'core_validated',nextBarCheck:iso}],universeSize:20}, '/research/tournament':{available:false,reason:'No report generated',candidates:['S4','EMA']},'/trades/closed':{trades:[{id:1,symbol:'BTCUSDT',side:'LONG',exitTime:iso,netPnl:5.21,grossPnl:6,fees:.79,funding:0,quantity:.01,exitReason:'core_tp_rr',mode:'live'}]},'/signals/feed':{events:[]}, '/signals/polar/feed':{healthy:true,lastPostId:'1',lastReceivedAt:iso,posts:[{postId:'1',status:'accepted',symbol:'BTCUSDT',side:'SHORT'}],strategy:'Polar Short',backtestNote:'Backtest only'}
 };
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -35,7 +35,7 @@ const data = {
    }
    if(route==='/') await page.screenshot({path:(process.env.TEST_ARTIFACT_DIR || '/tmp')+'/aegis-overview-desktop.png',fullPage:true});
    if(route==='/position') {await page.setViewportSize({width:390,height:844}); await page.screenshot({path:(process.env.TEST_ARTIFACT_DIR || '/tmp')+'/aegis-position-mobile.png',fullPage:true});}
-   if(route==='/settings') assert.equal(await page.getByLabel('Daily Trade Cap').inputValue(),'4');
+   if(route==='/settings') await page.getByText('Polar Short settings').waitFor();
    if(route==='/history'){await page.getByPlaceholder('BTC').fill('DOGE'); await page.getByText('No trades match your coin filter.').waitFor();}
    console.log('PASS',route, widths.join('/'));
  }

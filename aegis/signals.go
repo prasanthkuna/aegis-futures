@@ -16,7 +16,7 @@ import (
 
 func (s *Service) rankSignals(ctx context.Context) signal.RankOutput {
 	_ = ctx
-	if config.IsCoreSwingMode() {
+	if config.IsPolarMode() || config.IsCoreSwingMode() {
 		return s.rt.LastRank()
 	}
 	return s.rt.RankSignalsAt(time.Now().UTC())

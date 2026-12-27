@@ -27,12 +27,19 @@ type Manager struct {
 }
 
 func NewManager(hub *market.Hub, client *binanceex.Client) *Manager {
-	return &Manager{hub: hub, client: client, active: append([]string{}, config.CoreSwingSymbols()...)}
+	return &Manager{hub: hub, client: client, active: append([]string{}, activeUniverse()...)}
+}
+
+func activeUniverse() []string {
+	if config.IsPolarMode() {
+		return append([]string{}, config.PolarUniverse...)
+	}
+	return append([]string{}, config.CoreSwingSymbols()...)
 }
 
 func (m *Manager) SetCoreOnly(v bool) {
 	m.coreOnly = v
-	m.active = append([]string{}, config.CoreSwingSymbols()...)
+	m.active = activeUniverse()
 }
 
 func (m *Manager) ActiveSymbols() []string {
@@ -42,6 +49,28 @@ func (m *Manager) ActiveSymbols() []string {
 }
 
 func (m *Manager) Refresh(ctx context.Context) ([]Entry, error) {
+	if config.IsPolarMode() {
+		m.active = append([]string{}, config.PolarUniverse...)
+		if m.client != nil {
+			if tickers, err := m.client.Ticker24hrAll(ctx); err == nil {
+				want := map[string]bool{}
+				for _, s := range m.active {
+					want[s] = true
+				}
+				for _, t := range tickers {
+					if !want[t.Symbol] {
+						continue
+					}
+					m.hub.SetMarketSnapshot(t.Symbol, binanceex.ParseFloat(t.LastPrice), binanceex.ParseFloat(t.QuoteVolume))
+				}
+			}
+		}
+		out := make([]Entry, 0, len(m.active))
+		for i, sym := range m.active {
+			out = append(out, Entry{Symbol: sym, Rank: i + 1, Tradable: true, Reason: "polar_top20"})
+		}
+		return out, nil
+	}
 	if m.coreOnly {
 		m.active = append([]string{}, config.CoreSwingSymbols()...)
 		if m.client != nil {

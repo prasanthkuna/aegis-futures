@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"strings"
 	"time"
 
 	"encore.app/binanceex"
@@ -633,7 +634,23 @@ func (rt *Runtime) ReconcileStartup(ctx context.Context) error {
 			return fmt.Errorf("startup order-journal read failed: %w", uerr)
 		}
 		if len(unresolved) > 0 {
-			rt.Risk.Pause()
+			keepWorking := false
+			if pending, perr := rt.Ledger.LoadPolarPending(ctx); perr == nil && pending != nil {
+				keepWorking = true
+				for _, o := range unresolved {
+					if o.ClientOrderID != pending.ClientOrderID && strings.EqualFold(o.IntentState, "UNKNOWN") {
+						keepWorking = false
+						break
+					}
+					if o.ClientOrderID != pending.ClientOrderID {
+						keepWorking = false
+						break
+					}
+				}
+			}
+			if !keepWorking {
+				rt.Risk.Pause()
+			}
 		}
 		if paper && rt.paper != nil {
 			closed, err := rt.Ledger.LoadClosedTrades(ctx, "paper")

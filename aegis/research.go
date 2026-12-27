@@ -43,6 +43,12 @@ func (s *Service) StrategyRadar(ctx context.Context, h *AdminAuth) (*StrategyRad
 		return nil, err
 	}
 	out := s.rankSignals(ctx)
+	if config.IsPolarMode() && len(out.Universe) == 0 {
+		for _, sym := range config.PolarUniverse {
+			out.Universe = append(out.Universe, model.ProSignal{Symbol: sym, Playbook: config.PolarPlaybook, BlockReason: "await_polar_short"})
+		}
+		out.Heartbeat.UniverseSize = len(out.Universe)
+	}
 	items := make([]StrategyRadarRow, 0, len(out.Universe))
 	for _, sig := range out.Universe {
 		reason := sig.BlockReason

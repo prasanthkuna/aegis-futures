@@ -20,7 +20,7 @@ func loadBotConfig(ctx context.Context) error {
 	)
 	if err != nil {
 		config.Live.ApplyDefaults()
-		applyCoreSwingRuntimeOverlay()
+		applyStrategyRuntimeOverlay()
 		return err
 	}
 	s.MaxLeverage = config.CapLeverage(s.MaxLeverage)
@@ -28,13 +28,18 @@ func loadBotConfig(ctx context.Context) error {
 		s.MarginType = config.RequiredMarginType
 	}
 	config.Live.Apply(s)
-	applyCoreSwingRuntimeOverlay()
+	applyStrategyRuntimeOverlay()
 	return nil
 }
 
-// applyCoreSwingRuntimeOverlay keeps in-memory reads identical across restart
+// applyStrategyRuntimeOverlay keeps in-memory reads identical across restart
 // and later reloads. It does not write bot_config.
-func applyCoreSwingRuntimeOverlay() {
+func applyStrategyRuntimeOverlay() {
+	if config.IsPolarMode() {
+		config.ApplyPolarLiveConfig()
+		config.EnforcePolarSafety()
+		return
+	}
 	if !config.IsCoreSwingMode() {
 		return
 	}

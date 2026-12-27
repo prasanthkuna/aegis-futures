@@ -80,14 +80,12 @@ func initService() (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	svc.cancel = cancel
 
-	config.SetCoreSwingMode(coreSwingEnabled(), aggressiveMode())
+	config.SetCoreSwingMode(false, false)
+	config.SetPolarMode(true)
 	if err := loadBotConfig(ctx); err != nil {
 		log.Printf("bot_config load (defaults): %v", err)
 	}
-	if config.IsCoreSwingMode() {
-		uni.SetCoreOnly(true)
-		log.Printf("core swing mode ON (conservative=%v demo=%v symbols=%d)", !config.IsCoreSwingAggressive(), useTestnet(), len(config.CoreSwingSymbols()))
-	}
+	log.Printf("polar short mode ON demo=%v symbols=%d x_poll=%v", useTestnet(), len(config.PolarUniverse), xBearerToken() != "")
 
 	cb := binanceex.WSCallbacks{
 		OnAggTrade:   hub.OnAggTrade,
@@ -107,25 +105,13 @@ func initService() (*Service, error) {
 			log.Printf("initial universe refresh: %v", err)
 		}
 	}
-	ws.ReplaceStreams(ctx, uni.ActiveSymbols())
-
-	if config.IsCoreSwingMode() && bc != nil {
-		for _, sym := range config.CoreSwingSymbols() {
-			bars, err := bc.FetchKlines5mHistory(ctx, sym, config.CoreSwing5mKeep)
-			if err != nil {
-				log.Printf("seed klines %s: %v", sym, err)
-				continue
-			}
-			hub.SeedCandles5m(sym, bars)
-			log.Printf("seeded %s: %d 5m bars", sym, len(bars))
-		}
-	}
+	ws.ReplaceStreams(ctx, config.PolarUniverse)
 
 	rt.Start(ctx)
-	mode := "alt_scan"
-	if config.IsCoreSwingMode() {
-		mode = "core_swing"
+	if xBearerToken() != "" {
+		go svc.pollXLoop(ctx)
 	}
+	mode := "polar_short"
 	log.Printf("aegis engine started mode=%s testnet=%v trading=%v paper=%v symbols=%d",
 		mode, useTestnet(), tradingEnabled(), paperModeEnabled(), len(uni.ActiveSymbols()))
 	return svc, nil

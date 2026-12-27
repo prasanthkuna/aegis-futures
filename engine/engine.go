@@ -212,6 +212,15 @@ func (rt *Runtime) refreshUniverse(ctx context.Context) {
 	if rt.Universe == nil || rt.Binance == nil {
 		return
 	}
+	if config.IsPolarMode() {
+		rt.Universe.SetCoreOnly(false)
+		healthy := rt.marketDataHealthy()
+		if healthy {
+			rt.lastWSHealthy = time.Now()
+		}
+		rt.resubscribeIfChanged(config.PolarUniverse)
+		return
+	}
 	if config.IsCoreSwingMode() {
 		rt.Universe.SetCoreOnly(true)
 		healthy := rt.marketDataHealthy()
@@ -459,7 +468,9 @@ func (rt *Runtime) scanWatchdog(ctx context.Context) {
 				continue
 			}
 			rt.recordLifecycle("scan", "", "warn", "engine", "scan heartbeat stalled; restarting scan")
-			if config.IsCoreSwingMode() {
+			if config.IsPolarMode() {
+				rt.publishPolarRank(time.Now().UTC())
+			} else if config.IsCoreSwingMode() {
 				now := time.Now().UTC()
 				rt.publishCoreSwingRank(ctx, now, false, string(rt.State()), nil)
 			}
@@ -469,6 +480,10 @@ func (rt *Runtime) scanWatchdog(ctx context.Context) {
 }
 
 func (rt *Runtime) scan(ctx context.Context) {
+	if config.IsPolarMode() {
+		rt.scanPolar(ctx)
+		return
+	}
 	if config.IsCoreSwingMode() {
 		rt.scanCoreSwing(ctx)
 		return
@@ -551,6 +566,9 @@ func (rt *Runtime) RankSignalsAt(now time.Time) signal.RankOutput {
 }
 
 func (rt *Runtime) ExecuteSignal(ctx context.Context, symbol string) error {
+	if config.IsPolarMode() {
+		return fmt.Errorf("polar short opens trades only from accepted @PolarBerAI posts")
+	}
 	if config.IsCoreSwingMode() {
 		return rt.executeCoreSwing(ctx, symbol)
 	}

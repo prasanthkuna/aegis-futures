@@ -22,6 +22,16 @@ func binanceParse(s string) float64 {
 	return binanceex.ParseFloat(s)
 }
 
+func polarUniverseSize(s *Service) int {
+	if config.IsPolarMode() {
+		return len(config.PolarUniverse)
+	}
+	if s != nil && s.rt != nil && s.rt.Universe != nil {
+		return len(s.rt.Universe.ActiveSymbols())
+	}
+	return 0
+}
+
 type AdminAuth struct {
 	Authorization    string `header:"Authorization"`
 	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
@@ -135,10 +145,10 @@ func (s *Service) Status(ctx context.Context, h *AdminAuth) (*StatusResponse, er
 	}
 	return &StatusResponse{
 		Status: "ok", State: string(s.rt.State()),
-		TradingMode:    config.Live.Get().TradingMode,
+		TradingMode:    polarTradingMode(),
 		TradingEnabled: tradingEnabled(), PaperMode: paperModeEnabled(),
 		Paused: snap.Paused, Armed: s.botArmed(),
-		UniverseSize: len(s.rt.Universe.ActiveSymbols()),
+		UniverseSize: polarUniverseSize(s),
 		Testnet:      useTestnet(), Env: env,
 		Aggressive:         config.IsCoreSwingAggressive(),
 		LiveExecutionWired: s.rt.Execution != nil && s.rt.Execution.Client != nil,
@@ -1069,7 +1079,7 @@ func (s *Service) CurrentConfig(ctx context.Context, h *AdminAuth) (*ConfigRespo
 		WeeklyHardStopUsd:   live.WeeklyHardStopUSD,
 		MinTradeScore:       live.MinTradeScore,
 		DailyTradeCapActive: effective > 0,
-		TradingMode:         live.TradingMode,
+		TradingMode:         polarTradingMode(),
 		Testnet:             useTestnet(),
 		ConfiguredMaxTrades: live.MaxTradesPerDay,
 	}

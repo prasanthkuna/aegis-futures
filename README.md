@@ -55,6 +55,10 @@ Official Binance USDⓈ-M demo (Dec 2026):
 Optional overrides: `BINANCE_FUTURES_REST_BASE`, `BINANCE_FUTURES_WS_BASE`.
 If demo REST is geo-blocked, the client falls back to `https://testnet.binancefuture.com`.
 
+## Polar Short signals
+
+The only strategy that opens new trades is Polar Short: original `@PolarBerAI` SHORT posts on the top 20 coins. Posts can be forwarded to `POST /signals/polar/ingest` with the admin token, or polled from the official X API when `XBearerToken` is set.
+
 ## Integration tests
 
 These are real end-to-end tests. There are no mocked exchange or HTTP unit tests.

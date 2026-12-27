@@ -224,7 +224,9 @@ func (rt *Runtime) marketDataHealthy() bool {
 		return false
 	}
 	symbols := config.CoreSwingSymbols()
-	if !config.IsCoreSwingMode() && rt.Universe != nil {
+	if config.IsPolarMode() {
+		symbols = config.PolarUniverse
+	} else if !config.IsCoreSwingMode() && rt.Universe != nil {
 		symbols = rt.Universe.ActiveSymbols()
 	}
 	ok := rt.Hub.DataHealthy(symbols, 45*time.Second)

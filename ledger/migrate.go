@@ -43,6 +43,7 @@ var MigrationFiles = []string{
 	"5_phase1_edge.up.sql",
 	"6_p0_safety.up.sql",
 	"7_account_identity.up.sql",
+	"8_polar_signals.up.sql",
 }
 
 // ApplyMigrations serializes schema bootstrap with a Postgres advisory lock so

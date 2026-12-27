@@ -416,4 +416,42 @@ export type AttributionData = {
   reconciliation: ReconciliationDelta;
 };
 
+export type PolarPostRow = {
+  PostID?: string;
+  postId?: string;
+  Author?: string;
+  author?: string;
+  Status?: string;
+  status?: string;
+  Reason?: string;
+  reason?: string;
+  Symbol?: string;
+  symbol?: string;
+  Side?: string;
+  side?: string;
+  SignalRef?: string;
+  signalRef?: string;
+  CreatedAt?: string;
+  createdAt?: string;
+};
+
+export type PolarFeed = {
+  healthy: boolean;
+  reason?: string;
+  source?: string;
+  xPollEnabled?: boolean;
+  lastPostId?: string;
+  lastReceivedAt?: string;
+  lastPollAt?: string;
+  lastError?: string;
+  peakEquity?: number;
+  lastEquity?: number;
+  drawdownHalted?: boolean;
+  pendingPostId?: string;
+  pendingSymbol?: string;
+  posts?: PolarPostRow[];
+  strategy?: string;
+  backtestNote?: string;
+};
+
 export type DashboardTab = "overview" | "strategy" | "scorecard" | "position" | "history" | "safety" | "settings";
