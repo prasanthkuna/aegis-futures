@@ -120,7 +120,13 @@ func nextHourClose(from time.Time) time.Time {
 	if from.IsZero() {
 		from = time.Now().UTC()
 	}
-	t := from.UTC().Truncate(time.Hour).Add(time.Hour)
+	from = from.UTC()
+	// Hourly bars close 1ms before the next hour. Treat that as the hour boundary
+	// so the next check is the following bar close, not one hour early.
+	if boundary := from.Truncate(time.Hour).Add(time.Hour); !boundary.Before(from) && boundary.Sub(from) <= time.Second {
+		from = boundary
+	}
+	t := from.Truncate(time.Hour).Add(time.Hour)
 	if !t.After(from) {
 		t = t.Add(time.Hour)
 	}
@@ -365,15 +371,46 @@ func BuildCoreSwingSignal(symbol string, side model.Side, playbook string, st ma
 		Tier: "CORE", WillFire: canTrade && triggered,
 		CanExecute: canTrade && triggered, BlockReason: block,
 		Cohort: cohort, Readiness: readiness, RuleChecks: checks,
-		NextBarCheck: next, WaitReason: wait,
+		NextBarCheck: next, WaitReason: wait, UpdatedAt: time.Now().UTC(),
+		Components: coreSwingComponents(readiness, checks, st.SpreadBps),
 		Extra: model.SignalExtra{
 			ATR: atr, BtcRegime: "core_swing",
 		},
+	}
+	if st.SpreadBps > config.CoreSwingMaxSpreadBps {
+		sig.WillFire = false
+		sig.CanExecute = false
+		if sig.BlockReason == "" || sig.BlockReason == "await_setup" {
+			sig.BlockReason = "wide_spread"
+		}
 	}
 	if !triggered && sig.BlockReason == "" {
 		sig.BlockReason = wait
 	}
 	return sig
+}
+
+func coreSwingComponents(readiness int, checks []model.RuleCheck, spreadBps float64) model.ScoreComponents {
+	pass := 0.0
+	if len(checks) > 0 {
+		ok := 0
+		for _, c := range checks {
+			if c.Pass {
+				ok++
+			}
+		}
+		pass = float64(ok) / float64(len(checks))
+	}
+	depth := 1.0
+	if spreadBps >= config.CoreSwingMaxSpreadBps {
+		depth = 0
+	} else if spreadBps > 3 {
+		depth = 1 - (spreadBps-3)/(config.CoreSwingMaxSpreadBps-3)
+	}
+	score := float64(readiness) / 100
+	return model.ScoreComponents{
+		Volume: score, CVD: pass, Structure: pass, Context: score, Depth: depth, Session: 1,
+	}
 }
 
 func marketResample1h(c5 []market.Candle) ([]market.Candle, time.Time, bool) {

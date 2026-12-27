@@ -51,6 +51,11 @@ type Runtime struct {
 	lastSubscribed  []string
 	lastScanFeedAt  time.Time
 	lastScanFeedKey string
+	autoPaused      bool
+	manageBusy      bool
+	transientFails  int
+	AccountKey      string
+	Environment     string
 
 	// OnUniverseChanged is called after universe refresh (e.g. resubscribe WS).
 	OnUniverseChanged func(symbols []string)
@@ -146,6 +151,7 @@ func (rt *Runtime) Start(ctx context.Context) {
 		go rt.universeLoop(ctx)
 		go rt.unprotectedLoop(ctx)
 		go rt.reconcilingLoop(ctx)
+		go rt.scanWatchdog(ctx)
 		return
 	}
 	snap := rt.Risk.Get()
@@ -163,6 +169,7 @@ func (rt *Runtime) Start(ctx context.Context) {
 	go rt.universeLoop(ctx)
 	go rt.unprotectedLoop(ctx)
 	go rt.reconcilingLoop(ctx)
+	go rt.scanWatchdog(ctx)
 }
 
 func (rt *Runtime) loop(ctx context.Context) {
@@ -290,6 +297,11 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 			if config.IsPaperMode() {
 				continue
 			}
+			if rt.Binance != nil {
+				if until := rt.Binance.RateLimitedUntil(); time.Now().Before(until) {
+					continue
+				}
+			}
 			rt.mu.RLock()
 			inFlight := rt.entryInFlight > 0
 			epochBefore := rt.entryEpoch
@@ -311,7 +323,9 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 			} else {
 				rt.Risk.SetOpenPositions(0)
 			}
-			res := rt.Guardian.Verify(ctx, posCopy)
+			vctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			res := rt.Guardian.Verify(vctx, posCopy)
+			cancel()
 			if !res.OK {
 				if nowInFlight, epochAfter := rt.entryLifecycleSnapshot(); nowInFlight || epochAfter != epochBefore {
 					continue
@@ -327,6 +341,20 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				sym := res.Symbol
 				if pos != nil {
 					sym = pos.Symbol
+				}
+				if res.Transient || res.Action == "pause" && (strings.Contains(res.Details, "position_risk_err") || strings.Contains(res.Details, "open_orders_err")) {
+					rt.transientFails++
+					if rt.Ledger != nil {
+						_ = rt.Ledger.InsertRiskEvent(ctx, "warning", "guardian", sym, res.Details, "pause")
+					}
+					rt.recordLifecycle("guardian", sym, "warn", "guardian", res.Details+" / pause")
+					if rt.transientFails >= 3 && !rt.Risk.Get().KillSwitch {
+						rt.Risk.Pause()
+						rt.autoPaused = true
+						rt.persistControl(ctx)
+						rt.SetState(ctx, model.StatePaused, "guardian_read_backoff")
+					}
+					continue
 				}
 				_ = rt.Ledger.InsertRiskEvent(ctx, "critical", "guardian", sym, res.Details, res.Action)
 				_ = rt.Telegram.Send(ctx, "GUARDIAN_"+res.Action, res.Details)
@@ -347,10 +375,44 @@ func (rt *Runtime) guardianLoop(ctx context.Context) {
 				rt.Risk.Kill()
 				rt.persistControl(ctx)
 				rt.SetState(ctx, model.StateKillSwitch, res.Details)
-			} else if res.OK && rt.Ledger != nil {
-				_ = rt.Ledger.ResolveRiskEvents(ctx, "guardian", "")
+			} else if res.OK {
+				rt.transientFails = 0
+				if rt.autoPaused && !rt.Risk.Get().KillSwitch {
+					rt.Risk.Resume()
+					rt.autoPaused = false
+					rt.persistControl(ctx)
+					if rt.OpenPosition() != nil {
+						rt.SetState(ctx, model.StateInPosition, "guardian_read_recovered")
+					} else {
+						rt.SetState(ctx, model.StateScanning, "guardian_read_recovered")
+					}
+				}
+				if rt.Ledger != nil && !rt.Risk.Get().KillSwitch {
+					_ = rt.Ledger.ResolveRiskEvents(ctx, "guardian", "")
+				}
 			} else if rt.Risk.Get().StateMismatch && (pos == nil || res.OK) {
 				// leave mismatch until operator start after flat confirm
+			}
+		}
+	}
+}
+
+func (rt *Runtime) scanWatchdog(ctx context.Context) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			last := rt.LastRank().Heartbeat.LastScanAt
+			if last.IsZero() || time.Since(last) < 12*time.Second {
+				continue
+			}
+			rt.recordLifecycle("scan", "", "warn", "engine", "scan heartbeat stalled; republishing rank")
+			if config.IsCoreSwingMode() {
+				now := time.Now().UTC()
+				rt.publishCoreSwingRank(ctx, now, false, string(rt.State()), nil)
 			}
 		}
 	}

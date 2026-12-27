@@ -18,7 +18,7 @@ export function positionState(pos?: Result<PositionLiveData>, now = Date.now()):
 }
 export function feedState(h?: EngineHeartbeat, now = Date.now()): "unknown" | "stale" | "reported-healthy" | "unhealthy" {
   if (!h || !h.lastScanAt || !Number.isFinite(Date.parse(h.lastScanAt))) return "unknown";
-  if (Date.parse(h.lastScanAt) > now + 5000 || now - Date.parse(h.lastScanAt) > 90000) return "stale";
+  if (h.scanStalled === true || Date.parse(h.lastScanAt) > now + 5000 || now - Date.parse(h.lastScanAt) > 90000) return "stale";
   return h.marketDataHealthy === true ? "reported-healthy" : h.marketDataHealthy === false ? "unhealthy" : "unknown";
 }
 const UNRESOLVED = /unknown.execution|unknown.order|\bunknown\b|state.mismatch|reconcil/i;

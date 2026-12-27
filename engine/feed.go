@@ -8,8 +8,8 @@ import (
 	"encore.app/signal"
 )
 
-const maxFeed = 80
-const scanFeedMinInterval = 30 * time.Second
+const maxFeed = 200
+const scanFeedMinInterval = 60 * time.Second
 
 func (rt *Runtime) recordScan(out signal.RankOutput) {
 	rt.feedMu.Lock()

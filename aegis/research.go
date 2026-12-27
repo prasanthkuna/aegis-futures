@@ -103,6 +103,23 @@ func (s *Service) ResearchTournament(ctx context.Context, h *AdminAuth) (*Tourna
 	_ = ctx
 	_ = s
 	out := &TournamentAPIResponse{Candidates: tournamentCandidateIDs}
+	if body := embeddedTournamentReport; len(body) > 0 && json.Valid(body) {
+		var meta struct {
+			GeneratedAt time.Time         `json:"generated_at"`
+			Candidates  []json.RawMessage `json:"candidates"`
+			Decision    struct {
+				FundingRecommendation string `json:"funding_recommendation"`
+			} `json:"decision"`
+		}
+		if err := json.Unmarshal(body, &meta); err == nil && !meta.GeneratedAt.IsZero() && len(meta.Candidates) > 0 {
+			out.Available = true
+			out.Source = "embedded:tournament_btcusdt.json"
+			out.Report = body
+			out.Decision = meta.Decision.FundingRecommendation
+			out.GeneratedAt = meta.GeneratedAt.UTC().Format(time.RFC3339)
+			return out, nil
+		}
+	}
 	for _, p := range tournamentReportPaths() {
 		body, err := os.ReadFile(p)
 		if err != nil {
@@ -179,26 +196,29 @@ func (s *Service) DashboardAttribution(ctx context.Context, h *AdminAuth) (*Attr
 		DemoSoak:      CohortRollup{Cohort: config.CohortDemoSoak},
 	}
 	rows, err := db.Query(ctx, `
-		SELECT symbol, COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0),
+		SELECT COALESCE(NULLIF(cohort,''), ''), COALESCE(SUM(net_pnl),0), COALESCE(SUM(fees),0), COALESCE(SUM(funding),0),
 			COALESCE(SUM(gross_pnl),0), COUNT(*)::int,
 			COUNT(*) FILTER (WHERE net_pnl > 0)::int,
 			COALESCE(AVG(r_multiple),0)
 		FROM trades WHERE exit_time IS NOT NULL AND mode = $1
-		GROUP BY symbol
+		GROUP BY 1
 	`, mode)
 	if err != nil {
 		return out, nil
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var sym string
+		var cohort string
 		var net, fees, funding, gross, avgR float64
 		var n, wins int
-		if err := rows.Scan(&sym, &net, &fees, &funding, &gross, &n, &wins, &avgR); err != nil {
+		if err := rows.Scan(&cohort, &net, &fees, &funding, &gross, &n, &wins, &avgR); err != nil {
+			continue
+		}
+		if cohort == "" {
 			continue
 		}
 		dst := &out.DemoSoak
-		if config.IsCoreValidatedSymbol(sym) {
+		if cohort == config.CohortCoreValidated {
 			dst = &out.CoreValidated
 		}
 		prevN := dst.Trades

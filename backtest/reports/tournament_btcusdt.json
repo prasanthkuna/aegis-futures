@@ -1,0 +1,1483 @@
+{
+  "generated_at": "2026-12-27T07:47:57.851906706Z",
+  "symbol": "BTCUSDT",
+  "data_sources": {
+    "funding_events": "https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT + https://www.binance.com/fapi/v1/fundingRate (current month)",
+    "futures_klines_1h": "https://data.binance.vision/data/futures/um/{monthly,daily}/klines/BTCUSDT/1h",
+    "mark_price_klines_1h": "https://data.binance.vision/data/futures/um/{monthly,daily}/markPriceKlines/BTCUSDT/1h",
+    "open_interest_5m": "https://data.binance.vision/data/futures/um/daily/metrics/BTCUSDT",
+    "spot_klines_1h": "https://data.binance.vision/data/spot/{monthly,daily}/klines/BTCUSDT/1h"
+  },
+  "data_quality": {
+    "futures_bars": 17520,
+    "mark_bars": 17496,
+    "mark_bars_missing": 24,
+    "spot_bars": 17520,
+    "funding_events": 2190,
+    "funding_mark_fallbacks": 3,
+    "oi_points": 210212
+  },
+  "period": {
+    "start": "2024-12-27T00:00:00Z",
+    "end": "2026-12-27T00:00:00Z"
+  },
+  "in_sample": {
+    "start": "2024-12-27T00:00:00Z",
+    "end": "2026-09-08T00:00:00Z"
+  },
+  "untouched_holdout": {
+    "start": "2026-09-08T00:00:00Z",
+    "end": "2026-12-27T00:00:00Z"
+  },
+  "walk_forward_folds": [
+    {
+      "index": 1,
+      "start": "2025-01-27T00:00:00Z",
+      "end": "2025-05-24T00:00:00Z",
+      "stage": "exit_selection"
+    },
+    {
+      "index": 2,
+      "start": "2025-05-24T00:00:00Z",
+      "end": "2025-09-18T00:00:00Z",
+      "stage": "exit_selection"
+    },
+    {
+      "index": 3,
+      "start": "2025-09-18T00:00:00Z",
+      "end": "2026-01-13T00:00:00Z",
+      "stage": "exit_selection"
+    },
+    {
+      "index": 4,
+      "start": "2026-01-13T00:00:00Z",
+      "end": "2026-05-10T00:00:00Z",
+      "stage": "ablation"
+    },
+    {
+      "index": 5,
+      "start": "2026-05-10T00:00:00Z",
+      "end": "2026-09-08T00:00:00Z",
+      "stage": "ablation"
+    }
+  ],
+  "baseline_regime": {
+    "name": "baseline",
+    "taker_fee_rate": 0.0005,
+    "slippage_bps_per_side": 1,
+    "half_spread_bps_per_side": 0.5,
+    "thin_liquidity_mult": 2,
+    "skipped_fill_pct": 0,
+    "partial_fill_pct": 0,
+    "partial_fill_frac": 0
+  },
+  "stressed_regime": {
+    "name": "stressed",
+    "taker_fee_rate": 0.00075,
+    "slippage_bps_per_side": 5,
+    "half_spread_bps_per_side": 2,
+    "thin_liquidity_mult": 3,
+    "skipped_fill_pct": 0.1,
+    "partial_fill_pct": 0.2,
+    "partial_fill_frac": 0.6
+  },
+  "instrument": {
+    "symbol": "BTCUSDT",
+    "step_size": 0.001,
+    "min_qty": 0.001,
+    "min_notional": 50,
+    "maint_margin_rate": 0.004,
+    "liquidation_fee_rate": 0.0125,
+    "source": "https://www.binance.com/fapi/v1/exchangeInfo (live public filters)"
+  },
+  "sizing": {
+    "start_balance": 500,
+    "risk_frac": 0.01,
+    "max_leverage": 5
+  },
+  "variants_tested_n": 18,
+  "trial_sharpe_variance": 0.002721896984471315,
+  "variants": [
+    {
+      "hash": "e08fb765c8d78c1b",
+      "id": "c1_btc_s4_squeeze+fixed_tp",
+      "stage": "A_exit",
+      "trades": 255,
+      "mean_return_per_trade": -0.0027982212672232358,
+      "net_pnl": -262.72215069605636,
+      "full_in_sample_sharpe": -0.11705177445050918,
+      "full_in_sample_trades": 404,
+      "full_in_sample_mean_return": -0.0018936903943484657
+    },
+    {
+      "hash": "bb0cc78d7fb06a49",
+      "id": "c1_btc_s4_squeeze+trend_channel",
+      "stage": "A_exit",
+      "trades": 285,
+      "mean_return_per_trade": -0.002364268007926539,
+      "net_pnl": -254.40659879730293,
+      "full_in_sample_sharpe": -0.07397161853304333,
+      "full_in_sample_trades": 444,
+      "full_in_sample_mean_return": -0.0013447810292103674
+    },
+    {
+      "hash": "31fd1f218241de6f",
+      "id": "c2_btc_squeeze_flow+fixed_tp",
+      "stage": "A_exit",
+      "trades": 117,
+      "mean_return_per_trade": -0.0005851731891871321,
+      "net_pnl": -42.00593910447719,
+      "full_in_sample_sharpe": -0.06206842130198211,
+      "full_in_sample_trades": 196,
+      "full_in_sample_mean_return": -0.0011092170333691603
+    },
+    {
+      "hash": "3e067b0a2bdbd345",
+      "id": "c2_btc_squeeze_flow+trend_channel",
+      "stage": "A_exit",
+      "trades": 118,
+      "mean_return_per_trade": 0.0003006267102552766,
+      "net_pnl": 5.550891186550018,
+      "full_in_sample_sharpe": -0.02615577443539035,
+      "full_in_sample_trades": 197,
+      "full_in_sample_mean_return": -0.0005306624338367322
+    },
+    {
+      "hash": "4c081e0c3f40fdaa",
+      "id": "c1_btc_s4_squeeze+trend_channel+session_london_ny",
+      "stage": "B_ablation",
+      "trades": 135,
+      "mean_return_per_trade": -0.00006154298232962491,
+      "net_pnl": -20.570467885217056,
+      "full_in_sample_sharpe": -0.09352389360547744,
+      "full_in_sample_trades": 369,
+      "full_in_sample_mean_return": -0.0017008187606696382
+    },
+    {
+      "hash": "92102a8e74d4836d",
+      "id": "c1_btc_s4_squeeze+trend_channel+funding_extremes",
+      "stage": "B_ablation",
+      "trades": 139,
+      "mean_return_per_trade": 0.0017030387765426913,
+      "net_pnl": 109.62921727425135,
+      "full_in_sample_sharpe": -0.046535178714865705,
+      "full_in_sample_trades": 382,
+      "full_in_sample_mean_return": -0.0008897352607037766
+    },
+    {
+      "hash": "2411c3df8b297f0d",
+      "id": "c1_btc_s4_squeeze+trend_channel+spot_demand_vs_oi",
+      "stage": "B_ablation",
+      "trades": 128,
+      "mean_return_per_trade": 0.0017431161970566337,
+      "net_pnl": 102.05413288724753,
+      "full_in_sample_sharpe": -0.06270553212533399,
+      "full_in_sample_trades": 365,
+      "full_in_sample_mean_return": -0.0012001958908634737
+    },
+    {
+      "hash": "bc869ba750c3e0dd",
+      "id": "c2_btc_squeeze_flow+trend_channel+session_london_ny",
+      "stage": "B_ablation",
+      "trades": 65,
+      "mean_return_per_trade": -0.0012512843815409367,
+      "net_pnl": -45.298017114119205,
+      "full_in_sample_sharpe": -0.04944572419644456,
+      "full_in_sample_trades": 167,
+      "full_in_sample_mean_return": -0.0010049564853557365
+    },
+    {
+      "hash": "ee8faba7d269e6e0",
+      "id": "c2_btc_squeeze_flow+trend_channel+funding_extremes",
+      "stage": "B_ablation",
+      "trades": 72,
+      "mean_return_per_trade": -0.0010895766318868554,
+      "net_pnl": -44.49954233851628,
+      "full_in_sample_sharpe": 0.00420836623117265,
+      "full_in_sample_trades": 174,
+      "full_in_sample_mean_return": 0.00008958354915170364
+    },
+    {
+      "hash": "3449fce75bc5f87c",
+      "id": "c2_btc_squeeze_flow+trend_channel+spot_demand_vs_oi",
+      "stage": "B_ablation",
+      "trades": 63,
+      "mean_return_per_trade": -0.0007005104747269129,
+      "net_pnl": -28.170541304708365,
+      "full_in_sample_sharpe": -0.02420981081202086,
+      "full_in_sample_trades": 164,
+      "full_in_sample_mean_return": -0.0004954164543976326
+    },
+    {
+      "hash": "07e405dc0ad16f56",
+      "id": "c3_donchian_4h",
+      "stage": "B_base",
+      "trades": 50,
+      "mean_return_per_trade": 0.002902660413910635,
+      "net_pnl": 65.950194461406,
+      "full_in_sample_sharpe": 0.037326712920717466,
+      "full_in_sample_trades": 125,
+      "full_in_sample_mean_return": 0.0007601598136881439
+    },
+    {
+      "hash": "72efbd4fd055346f",
+      "id": "c3_donchian_4h+session_london_ny",
+      "stage": "B_ablation",
+      "trades": 44,
+      "mean_return_per_trade": 0.002605765684029154,
+      "net_pnl": 51.47861413609064,
+      "full_in_sample_sharpe": 0.03819554045403681,
+      "full_in_sample_trades": 111,
+      "full_in_sample_mean_return": 0.0008050817488643711
+    },
+    {
+      "hash": "bdae416d4caf27fd",
+      "id": "c3_donchian_4h+funding_extremes",
+      "stage": "B_ablation",
+      "trades": 47,
+      "mean_return_per_trade": 0.0033253804369966548,
+      "net_pnl": 72.59424835304264,
+      "full_in_sample_sharpe": 0.06654301130152988,
+      "full_in_sample_trades": 118,
+      "full_in_sample_mean_return": 0.0014670856704304216
+    },
+    {
+      "hash": "f82eff15cafd08a8",
+      "id": "c3_donchian_4h+spot_demand_vs_oi",
+      "stage": "B_ablation",
+      "trades": 46,
+      "mean_return_per_trade": 0.0036317176621036827,
+      "net_pnl": 79.00553324296061,
+      "full_in_sample_sharpe": 0.06328612090725234,
+      "full_in_sample_trades": 119,
+      "full_in_sample_mean_return": 0.001401030926935372
+    },
+    {
+      "hash": "4aecd998f0a7d022",
+      "id": "c4_ema200_rsi",
+      "stage": "B_base",
+      "trades": 179,
+      "mean_return_per_trade": 0.0004727419260312912,
+      "net_pnl": 31.161247184160175,
+      "full_in_sample_sharpe": -0.009125492118269912,
+      "full_in_sample_trades": 421,
+      "full_in_sample_mean_return": -0.00013693309818754728
+    },
+    {
+      "hash": "0d7449c0d784d89f",
+      "id": "c4_ema200_rsi+session_london_ny",
+      "stage": "B_ablation",
+      "trades": 142,
+      "mean_return_per_trade": 0.00043346160866065324,
+      "net_pnl": 20.714477904183127,
+      "full_in_sample_sharpe": 0.00892415905813703,
+      "full_in_sample_trades": 324,
+      "full_in_sample_mean_return": 0.00014711147176589448
+    },
+    {
+      "hash": "726fa2596b8541e1",
+      "id": "c4_ema200_rsi+funding_extremes",
+      "stage": "B_ablation",
+      "trades": 160,
+      "mean_return_per_trade": 0.0006099179330695468,
+      "net_pnl": 38.83925917445572,
+      "full_in_sample_sharpe": -0.01375840754086854,
+      "full_in_sample_trades": 371,
+      "full_in_sample_mean_return": -0.00020724701408004836
+    },
+    {
+      "hash": "bc8c892e3f97af27",
+      "id": "c4_ema200_rsi+spot_demand_vs_oi",
+      "stage": "B_ablation",
+      "trades": 113,
+      "mean_return_per_trade": 0.0012769318288822016,
+      "net_pnl": 69.61993146299073,
+      "full_in_sample_sharpe": 0.005228513273124952,
+      "full_in_sample_trades": 263,
+      "full_in_sample_mean_return": 0.00007457814583063437
+    }
+  ],
+  "exit_comparisons": [
+    {
+      "candidate": "c1_btc_s4_squeeze",
+      "fixed_tp_trades": 255,
+      "fixed_tp_mean_return": -0.0027982212672232358,
+      "fixed_tp_net_pnl": -262.72215069605636,
+      "trend_trades": 285,
+      "trend_mean_return": -0.002364268007926539,
+      "trend_net_pnl": -254.40659879730293,
+      "chosen": "trend_channel",
+      "decision_basis": "higher mean post-cost return per trade on selection folds 1-3"
+    },
+    {
+      "candidate": "c2_btc_squeeze_flow",
+      "fixed_tp_trades": 117,
+      "fixed_tp_mean_return": -0.0005851731891871321,
+      "fixed_tp_net_pnl": -42.00593910447719,
+      "trend_trades": 118,
+      "trend_mean_return": 0.0003006267102552766,
+      "trend_net_pnl": 5.550891186550018,
+      "chosen": "trend_channel",
+      "decision_basis": "higher mean post-cost return per trade on selection folds 1-3"
+    }
+  ],
+  "ablations": [
+    {
+      "candidate": "c1_btc_s4_squeeze+trend_channel",
+      "filter": "session_london_ny",
+      "base_trades": 159,
+      "base_mean_return": 0.00053650545772713,
+      "filtered_trades": 135,
+      "filtered_mean_return": -0.00006154298232962491,
+      "improves": false,
+      "kept": false
+    },
+    {
+      "candidate": "c1_btc_s4_squeeze+trend_channel",
+      "filter": "funding_extremes",
+      "base_trades": 159,
+      "base_mean_return": 0.00053650545772713,
+      "filtered_trades": 139,
+      "filtered_mean_return": 0.0017030387765426913,
+      "improves": true,
+      "kept": false
+    },
+    {
+      "candidate": "c1_btc_s4_squeeze+trend_channel",
+      "filter": "spot_demand_vs_oi",
+      "base_trades": 159,
+      "base_mean_return": 0.00053650545772713,
+      "filtered_trades": 128,
+      "filtered_mean_return": 0.0017431161970566337,
+      "improves": true,
+      "kept": true
+    },
+    {
+      "candidate": "c2_btc_squeeze_flow+trend_channel",
+      "filter": "session_london_ny",
+      "base_trades": 79,
+      "base_mean_return": -0.0018831577781184493,
+      "filtered_trades": 65,
+      "filtered_mean_return": -0.0012512843815409367,
+      "improves": true,
+      "kept": false
+    },
+    {
+      "candidate": "c2_btc_squeeze_flow+trend_channel",
+      "filter": "funding_extremes",
+      "base_trades": 79,
+      "base_mean_return": -0.0018831577781184493,
+      "filtered_trades": 72,
+      "filtered_mean_return": -0.0010895766318868554,
+      "improves": true,
+      "kept": false
+    },
+    {
+      "candidate": "c2_btc_squeeze_flow+trend_channel",
+      "filter": "spot_demand_vs_oi",
+      "base_trades": 79,
+      "base_mean_return": -0.0018831577781184493,
+      "filtered_trades": 63,
+      "filtered_mean_return": -0.0007005104747269129,
+      "improves": true,
+      "kept": true
+    },
+    {
+      "candidate": "c3_donchian_4h",
+      "filter": "session_london_ny",
+      "base_trades": 50,
+      "base_mean_return": 0.002902660413910635,
+      "filtered_trades": 44,
+      "filtered_mean_return": 0.002605765684029154,
+      "improves": false,
+      "kept": false
+    },
+    {
+      "candidate": "c3_donchian_4h",
+      "filter": "funding_extremes",
+      "base_trades": 50,
+      "base_mean_return": 0.002902660413910635,
+      "filtered_trades": 47,
+      "filtered_mean_return": 0.0033253804369966548,
+      "improves": true,
+      "kept": false
+    },
+    {
+      "candidate": "c3_donchian_4h",
+      "filter": "spot_demand_vs_oi",
+      "base_trades": 50,
+      "base_mean_return": 0.002902660413910635,
+      "filtered_trades": 46,
+      "filtered_mean_return": 0.0036317176621036827,
+      "improves": true,
+      "kept": true
+    },
+    {
+      "candidate": "c4_ema200_rsi",
+      "filter": "session_london_ny",
+      "base_trades": 179,
+      "base_mean_return": 0.0004727419260312912,
+      "filtered_trades": 142,
+      "filtered_mean_return": 0.00043346160866065324,
+      "improves": false,
+      "kept": false
+    },
+    {
+      "candidate": "c4_ema200_rsi",
+      "filter": "funding_extremes",
+      "base_trades": 179,
+      "base_mean_return": 0.0004727419260312912,
+      "filtered_trades": 160,
+      "filtered_mean_return": 0.0006099179330695468,
+      "improves": true,
+      "kept": false
+    },
+    {
+      "candidate": "c4_ema200_rsi",
+      "filter": "spot_demand_vs_oi",
+      "base_trades": 179,
+      "base_mean_return": 0.0004727419260312912,
+      "filtered_trades": 113,
+      "filtered_mean_return": 0.0012769318288822016,
+      "improves": true,
+      "kept": true
+    }
+  ],
+  "candidates": [
+    {
+      "spec": {
+        "id": "c5_no_trade",
+        "name": "No trade",
+        "role": "zero_risk",
+        "timeframe": "1h",
+        "entry": "no_trade",
+        "stop_atr": 0,
+        "stop_min_pct": 0,
+        "stop_max_pct": 0,
+        "exit": {
+          "kind": ""
+        }
+      },
+      "params_hash": "08e3490726a2dfa5",
+      "scorecard": {
+        "start_balance": 500,
+        "eval_days": 589,
+        "windows_30d": 0,
+        "median_30d_balance": 500,
+        "p05_ending_balance": 500,
+        "worst_rolling_30d_balance": 500,
+        "freq_reach_1000_before_250": 0,
+        "freq_lose_half_bankroll": 0,
+        "worst_drawdown_pct": 0,
+        "worst_losing_streak": 0,
+        "liquidations": 0,
+        "trade_count": 0,
+        "net_profit": 0,
+        "net_profit_per_trade": 0,
+        "avg_winner": 0,
+        "avg_loser": 0,
+        "win_rate": 0,
+        "expectancy_ci_low": 0,
+        "expectancy_ci_high": 0,
+        "per_trade_sharpe": 0,
+        "deflated_sharpe": 0,
+        "variants_tested_n": 0,
+        "total_fees": 0,
+        "total_funding_paid": 0,
+        "funding_events": 0,
+        "ending_balance": 500,
+        "conservative_growth_30d_pct": 0,
+        "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+      },
+      "stressed": {
+        "trades": 0,
+        "net_pnl": 0,
+        "mean_return": 0,
+        "net_expectancy": 0,
+        "ending_balance": 0,
+        "skipped_by_reason": null
+      },
+      "regimes": {},
+      "ledger_totals": {},
+      "skipped_signals": {},
+      "rounds": [
+        {
+          "round": 1,
+          "name": "Research integrity",
+          "status": "PASS",
+          "checks": null,
+          "note": "zero-risk benchmark: no trades, no costs, balance stays $500"
+        },
+        {
+          "round": 2,
+          "name": "Profitability",
+          "status": "PASS",
+          "checks": null,
+          "note": "zero-risk benchmark: no trades, no costs, balance stays $500"
+        },
+        {
+          "round": 3,
+          "name": "Robustness",
+          "status": "PASS",
+          "checks": null,
+          "note": "zero-risk benchmark: no trades, no costs, balance stays $500"
+        },
+        {
+          "round": 4,
+          "name": "Capital protection ($500)",
+          "status": "PASS",
+          "checks": null,
+          "note": "zero-risk benchmark: no trades, no costs, balance stays $500"
+        },
+        {
+          "round": 5,
+          "name": "Forward validation gate",
+          "status": "PASS",
+          "checks": null,
+          "note": "No trade needs no forward validation."
+        }
+      ],
+      "passed_rounds_1_to_4": true,
+      "forward_gate": "PASS",
+      "frozen_for_shadow": false
+    },
+    {
+      "spec": {
+        "id": "c3_donchian_4h+spot_demand_vs_oi",
+        "name": "4h Donchian 20/10 breakout +spot_demand_vs_oi",
+        "role": "benchmark",
+        "timeframe": "4h",
+        "entry": "donchian_20_breakout",
+        "stop_atr": 2,
+        "stop_min_pct": 0.003,
+        "stop_max_pct": 0.1,
+        "exit": {
+          "kind": "trend_channel",
+          "channel_bars": 10
+        },
+        "filter": "spot_demand_vs_oi"
+      },
+      "params_hash": "f82eff15cafd08a8",
+      "scorecard": {
+        "start_balance": 500,
+        "eval_days": 589,
+        "windows_30d": 560,
+        "median_30d_balance": 495.2815859875931,
+        "p05_ending_balance": 480.34510134865326,
+        "worst_rolling_30d_balance": 475.12789415824034,
+        "freq_reach_1000_before_250": 0,
+        "freq_lose_half_bankroll": 0,
+        "worst_drawdown_pct": 9.236864952067965,
+        "worst_losing_streak": 10,
+        "liquidations": 0,
+        "trade_count": 119,
+        "net_profit": 75.02134884171349,
+        "net_profit_per_trade": 0.6304315028715419,
+        "avg_winner": 10.916891553931064,
+        "avg_loser": -2.9932078332971517,
+        "win_rate": 0.2605042016806723,
+        "expectancy_ci_low": -0.8858940205641967,
+        "expectancy_ci_high": 2.479992960289032,
+        "per_trade_sharpe": 0.06328612090725234,
+        "deflated_sharpe": 0.3283666929408495,
+        "variants_tested_n": 18,
+        "total_fees": 23.586552005460742,
+        "total_funding_paid": 0.5778101248025304,
+        "funding_events": 878,
+        "ending_balance": 575.0213488417137,
+        "conservative_growth_30d_pct": -0.7885337950296112,
+        "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+      },
+      "stressed": {
+        "trades": 105,
+        "net_pnl": 50.06102454386382,
+        "mean_return": 0.001119077078371739,
+        "net_expectancy": 0.4767716623225126,
+        "ending_balance": 550.0610245438638,
+        "skipped_by_reason": {
+          "filtered_spot_demand_vs_oi": 15,
+          "min_notional_exceeds_risk_budget": 14,
+          "stress_skipped_fill": 15
+        }
+      },
+      "regimes": {
+        "bear": {
+          "trades": 25,
+          "net_pnl": 7.655460269884708,
+          "mean_return": 0.0007523679272599794
+        },
+        "bull": {
+          "trades": 18,
+          "net_pnl": -31.910567855881354,
+          "mean_return": -0.00332859114662884
+        },
+        "sideways": {
+          "trades": 76,
+          "net_pnl": 99.27645642771012,
+          "mean_return": 0.002734580562672749
+        }
+      },
+      "ledger_totals": {
+        "ENTRY_FEE": -11.783448840774994,
+        "EXIT_FEE": -11.803103164685746,
+        "FUNDING": -0.577810124802531,
+        "REALIZED_PNL": 99.18571097197679
+      },
+      "skipped_signals": {
+        "filtered_spot_demand_vs_oi": 13
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "name": "Research integrity",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "zero holdout leakage (last in-sample bar \u003c holdout start)",
+              "value": "2026-09-07T23:59:59Z",
+              "threshold": "\u003c 2026-09-08T00:00:00Z",
+              "pass": true
+            },
+            {
+              "name": "no lookahead (signal recomputed on truncated history)",
+              "value": "30/30 match",
+              "threshold": "all match",
+              "pass": true
+            },
+            {
+              "name": "frozen parameters",
+              "value": "f82eff15cafd08a8",
+              "threshold": "hash fixed before scoring",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "name": "Profitability",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "trade count",
+              "value": "119",
+              "threshold": "\u003e= 30",
+              "pass": true
+            },
+            {
+              "name": "net expectancy per trade (USD)",
+              "value": "0.63",
+              "threshold": "\u003e 0",
+              "pass": true
+            },
+            {
+              "name": "block-bootstrap 95% CI lower bound",
+              "value": "-0.89",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "deflated Sharpe (N=18)",
+              "value": "0.328",
+              "threshold": "\u003e= 0.95",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "name": "Robustness",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "regimes with data (\u003e=5 trades)",
+              "value": "3",
+              "threshold": "\u003e= 2",
+              "pass": true
+            },
+            {
+              "name": "profitable regimes",
+              "value": "bull 18 tr $-31.91; bear 25 tr $7.66; sideways 76 tr $99.28",
+              "threshold": "\u003e= 2 profitable, \u003c= 1 losing",
+              "pass": true
+            },
+            {
+              "name": "stressed-cost net expectancy",
+              "value": "0.48",
+              "threshold": "\u003e 0",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "name": "Capital protection ($500)",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "max drawdown %",
+              "value": "9.24",
+              "threshold": "\u003c= 30",
+              "pass": true
+            },
+            {
+              "name": "worst losing streak",
+              "value": "10",
+              "threshold": "\u003c= 12",
+              "pass": true
+            },
+            {
+              "name": "liquidations",
+              "value": "0",
+              "threshold": "0",
+              "pass": true
+            },
+            {
+              "name": "worst rolling 30-day balance",
+              "value": "475.13",
+              "threshold": "\u003e= 375",
+              "pass": true
+            },
+            {
+              "name": "freq lose half bankroll",
+              "value": "0.000",
+              "threshold": "\u003c= 0.05",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "name": "Forward validation gate",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "passed rounds 1-4",
+              "value": "no",
+              "threshold": "yes",
+              "pass": false
+            }
+          ],
+          "note": "Historical research edge and live Demo execution soak are separate. A 72h Demo execution soak validates plumbing (orders, stops, reconciliation) only, NOT profitable edge; edge needs \u003e= 30 shadow trades with positive net expectancy and zero signal/replay parity mismatches."
+        }
+      ],
+      "passed_rounds_1_to_4": false,
+      "forward_gate": "FAIL",
+      "frozen_for_shadow": false
+    },
+    {
+      "spec": {
+        "id": "c4_ema200_rsi+spot_demand_vs_oi",
+        "name": "EMA200 + RSI pullback +spot_demand_vs_oi",
+        "role": "benchmark",
+        "timeframe": "1h",
+        "entry": "ema200_rsi_pullback",
+        "stop_atr": 2,
+        "stop_min_pct": 0.003,
+        "stop_max_pct": 0.1,
+        "exit": {
+          "kind": "chandelier_trail",
+          "trail_atr": 3
+        },
+        "filter": "spot_demand_vs_oi"
+      },
+      "params_hash": "bc8c892e3f97af27",
+      "scorecard": {
+        "start_balance": 500,
+        "eval_days": 589,
+        "windows_30d": 560,
+        "median_30d_balance": 498.49900015559336,
+        "p05_ending_balance": 464.90229566940275,
+        "worst_rolling_30d_balance": 448.16370376482547,
+        "freq_reach_1000_before_250": 0,
+        "freq_lose_half_bankroll": 0,
+        "worst_drawdown_pct": 15.28719904720581,
+        "worst_losing_streak": 15,
+        "liquidations": 0,
+        "trade_count": 263,
+        "net_profit": -3.2616028078784285,
+        "net_profit_per_trade": -0.012401531588891363,
+        "avg_winner": 7.1551533403649055,
+        "avg_loser": -3.494942316831979,
+        "win_rate": 0.3269961977186312,
+        "expectancy_ci_low": -0.7524138342364894,
+        "expectancy_ci_high": 0.8622230779470135,
+        "per_trade_sharpe": 0.005228513273124952,
+        "deflated_sharpe": 0.06806267414780116,
+        "variants_tested_n": 18,
+        "total_fees": 126.64134026094848,
+        "total_funding_paid": -2.7726246430174757,
+        "funding_events": 451,
+        "ending_balance": 496.738397192121,
+        "conservative_growth_30d_pct": -1.8135752947567418,
+        "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+      },
+      "stressed": {
+        "trades": 232,
+        "net_pnl": -138.76302695759415,
+        "mean_return": -0.0013217539259012807,
+        "net_expectancy": -0.5981164955068713,
+        "ending_balance": 361.23697304240585,
+        "skipped_by_reason": {
+          "filtered_spot_demand_vs_oi": 279,
+          "stress_skipped_fill": 34
+        }
+      },
+      "regimes": {
+        "bear": {
+          "trades": 50,
+          "net_pnl": 45.28527818939103,
+          "mean_return": 0.002071460741223129
+        },
+        "bull": {
+          "trades": 42,
+          "net_pnl": -45.295147091859285,
+          "mean_return": -0.002231897709569441
+        },
+        "sideways": {
+          "trades": 171,
+          "net_pnl": -3.2517339054101964,
+          "mean_return": 0.0000571971876854797
+        }
+      },
+      "ledger_totals": {
+        "ENTRY_FEE": -63.356171341274994,
+        "EXIT_FEE": -63.285168919673545,
+        "FUNDING": 2.772624643017475,
+        "REALIZED_PNL": 120.60711281005261
+      },
+      "skipped_signals": {
+        "filtered_spot_demand_vs_oi": 277
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "name": "Research integrity",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "zero holdout leakage (last in-sample bar \u003c holdout start)",
+              "value": "2026-09-07T23:59:59Z",
+              "threshold": "\u003c 2026-09-08T00:00:00Z",
+              "pass": true
+            },
+            {
+              "name": "no lookahead (signal recomputed on truncated history)",
+              "value": "30/30 match",
+              "threshold": "all match",
+              "pass": true
+            },
+            {
+              "name": "frozen parameters",
+              "value": "bc8c892e3f97af27",
+              "threshold": "hash fixed before scoring",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "name": "Profitability",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "trade count",
+              "value": "263",
+              "threshold": "\u003e= 30",
+              "pass": true
+            },
+            {
+              "name": "net expectancy per trade (USD)",
+              "value": "-0.01",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "block-bootstrap 95% CI lower bound",
+              "value": "-0.75",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "deflated Sharpe (N=18)",
+              "value": "0.068",
+              "threshold": "\u003e= 0.95",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "name": "Robustness",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "regimes with data (\u003e=5 trades)",
+              "value": "3",
+              "threshold": "\u003e= 2",
+              "pass": true
+            },
+            {
+              "name": "profitable regimes",
+              "value": "bull 42 tr $-45.30; bear 50 tr $45.29; sideways 171 tr $-3.25",
+              "threshold": "\u003e= 2 profitable, \u003c= 1 losing",
+              "pass": false
+            },
+            {
+              "name": "stressed-cost net expectancy",
+              "value": "-0.60",
+              "threshold": "\u003e 0",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "name": "Capital protection ($500)",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "max drawdown %",
+              "value": "15.29",
+              "threshold": "\u003c= 30",
+              "pass": true
+            },
+            {
+              "name": "worst losing streak",
+              "value": "15",
+              "threshold": "\u003c= 12",
+              "pass": false
+            },
+            {
+              "name": "liquidations",
+              "value": "0",
+              "threshold": "0",
+              "pass": true
+            },
+            {
+              "name": "worst rolling 30-day balance",
+              "value": "448.16",
+              "threshold": "\u003e= 375",
+              "pass": true
+            },
+            {
+              "name": "freq lose half bankroll",
+              "value": "0.000",
+              "threshold": "\u003c= 0.05",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "name": "Forward validation gate",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "passed rounds 1-4",
+              "value": "no",
+              "threshold": "yes",
+              "pass": false
+            }
+          ],
+          "note": "Historical research edge and live Demo execution soak are separate. A 72h Demo execution soak validates plumbing (orders, stops, reconciliation) only, NOT profitable edge; edge needs \u003e= 30 shadow trades with positive net expectancy and zero signal/replay parity mismatches."
+        }
+      ],
+      "passed_rounds_1_to_4": false,
+      "forward_gate": "FAIL",
+      "frozen_for_shadow": false
+    },
+    {
+      "spec": {
+        "id": "c2_btc_squeeze_flow+trend_channel+spot_demand_vs_oi",
+        "name": "BTC squeeze + OI/volume flow [trend_channel] +spot_demand_vs_oi",
+        "role": "challenger",
+        "timeframe": "1h",
+        "entry": "squeeze_oi_volume_flow",
+        "stop_atr": 1.4,
+        "stop_min_pct": 0.0015,
+        "stop_max_pct": 0.025,
+        "exit": {
+          "kind": "trend_channel",
+          "channel_bars": 10
+        },
+        "filter": "spot_demand_vs_oi"
+      },
+      "params_hash": "3449fce75bc5f87c",
+      "scorecard": {
+        "start_balance": 500,
+        "eval_days": 589,
+        "windows_30d": 560,
+        "median_30d_balance": 493.19232406915154,
+        "p05_ending_balance": 463.85942966648435,
+        "worst_rolling_30d_balance": 455.856814799411,
+        "freq_reach_1000_before_250": 0,
+        "freq_lose_half_bankroll": 0,
+        "worst_drawdown_pct": 22.147566057938526,
+        "worst_losing_streak": 18,
+        "liquidations": 0,
+        "trade_count": 164,
+        "net_profit": -54.10162285393507,
+        "net_profit_per_trade": -0.3298879442313114,
+        "avg_winner": 14.289296926414286,
+        "avg_loser": -4.738848460775223,
+        "win_rate": 0.23170731707317074,
+        "expectancy_ci_low": -1.6470377128726945,
+        "expectancy_ci_high": 0.7241936713881224,
+        "per_trade_sharpe": -0.02420981081202086,
+        "deflated_sharpe": 0.06710870770675216,
+        "variants_tested_n": 18,
+        "total_fees": 124.44074556245037,
+        "total_funding_paid": 0.2430873283544223,
+        "funding_events": 240,
+        "ending_balance": 445.89837714606546,
+        "conservative_growth_30d_pct": -2.4841211980216604,
+        "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+      },
+      "stressed": {
+        "trades": 151,
+        "net_pnl": -144.36412225529273,
+        "mean_return": -0.002081865405937644,
+        "net_expectancy": -0.9560537897701505,
+        "ending_balance": 355.6358777447073,
+        "skipped_by_reason": {
+          "filtered_spot_demand_vs_oi": 43,
+          "stress_skipped_fill": 17
+        }
+      },
+      "regimes": {
+        "bear": {
+          "trades": 42,
+          "net_pnl": 54.57851713827105,
+          "mean_return": 0.002765115574778764
+        },
+        "bull": {
+          "trades": 29,
+          "net_pnl": -25.278262441895272,
+          "mean_return": -0.0016548695150497672
+        },
+        "sideways": {
+          "trades": 93,
+          "net_pnl": -83.40187755031083,
+          "mean_return": -0.0016063649110266292
+        }
+      },
+      "ledger_totals": {
+        "ENTRY_FEE": -62.24803501292999,
+        "EXIT_FEE": -62.19271054952033,
+        "FUNDING": -0.2430873283544217,
+        "REALIZED_PNL": 70.58221003686972
+      },
+      "skipped_signals": {
+        "filtered_spot_demand_vs_oi": 43
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "name": "Research integrity",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "zero holdout leakage (last in-sample bar \u003c holdout start)",
+              "value": "2026-09-07T23:59:59Z",
+              "threshold": "\u003c 2026-09-08T00:00:00Z",
+              "pass": true
+            },
+            {
+              "name": "no lookahead (signal recomputed on truncated history)",
+              "value": "30/30 match",
+              "threshold": "all match",
+              "pass": true
+            },
+            {
+              "name": "frozen parameters",
+              "value": "3449fce75bc5f87c",
+              "threshold": "hash fixed before scoring",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "name": "Profitability",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "trade count",
+              "value": "164",
+              "threshold": "\u003e= 30",
+              "pass": true
+            },
+            {
+              "name": "net expectancy per trade (USD)",
+              "value": "-0.33",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "block-bootstrap 95% CI lower bound",
+              "value": "-1.65",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "deflated Sharpe (N=18)",
+              "value": "0.067",
+              "threshold": "\u003e= 0.95",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "name": "Robustness",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "regimes with data (\u003e=5 trades)",
+              "value": "3",
+              "threshold": "\u003e= 2",
+              "pass": true
+            },
+            {
+              "name": "profitable regimes",
+              "value": "bull 29 tr $-25.28; bear 42 tr $54.58; sideways 93 tr $-83.40",
+              "threshold": "\u003e= 2 profitable, \u003c= 1 losing",
+              "pass": false
+            },
+            {
+              "name": "stressed-cost net expectancy",
+              "value": "-0.96",
+              "threshold": "\u003e 0",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "name": "Capital protection ($500)",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "max drawdown %",
+              "value": "22.15",
+              "threshold": "\u003c= 30",
+              "pass": true
+            },
+            {
+              "name": "worst losing streak",
+              "value": "18",
+              "threshold": "\u003c= 12",
+              "pass": false
+            },
+            {
+              "name": "liquidations",
+              "value": "0",
+              "threshold": "0",
+              "pass": true
+            },
+            {
+              "name": "worst rolling 30-day balance",
+              "value": "455.86",
+              "threshold": "\u003e= 375",
+              "pass": true
+            },
+            {
+              "name": "freq lose half bankroll",
+              "value": "0.000",
+              "threshold": "\u003c= 0.05",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "name": "Forward validation gate",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "passed rounds 1-4",
+              "value": "no",
+              "threshold": "yes",
+              "pass": false
+            }
+          ],
+          "note": "Historical research edge and live Demo execution soak are separate. A 72h Demo execution soak validates plumbing (orders, stops, reconciliation) only, NOT profitable edge; edge needs \u003e= 30 shadow trades with positive net expectancy and zero signal/replay parity mismatches."
+        }
+      ],
+      "passed_rounds_1_to_4": false,
+      "forward_gate": "FAIL",
+      "frozen_for_shadow": false
+    },
+    {
+      "spec": {
+        "id": "c1_btc_s4_squeeze+trend_channel+spot_demand_vs_oi",
+        "name": "BTC S4 squeeze (Aegis baseline) [trend_channel] +spot_demand_vs_oi",
+        "role": "challenger",
+        "timeframe": "1h",
+        "entry": "s4_squeeze_liberal",
+        "stop_atr": 1.4,
+        "stop_min_pct": 0.0015,
+        "stop_max_pct": 0.025,
+        "exit": {
+          "kind": "trend_channel",
+          "channel_bars": 10
+        },
+        "filter": "spot_demand_vs_oi"
+      },
+      "params_hash": "2411c3df8b297f0d",
+      "scorecard": {
+        "start_balance": 500,
+        "eval_days": 589,
+        "windows_30d": 560,
+        "median_30d_balance": 476.14471819969197,
+        "p05_ending_balance": 438.2746753880378,
+        "worst_rolling_30d_balance": 422.8211262458941,
+        "freq_reach_1000_before_250": 0,
+        "freq_lose_half_bankroll": 0.12224108658743633,
+        "worst_drawdown_pct": 54.66989517055687,
+        "worst_losing_streak": 16,
+        "liquidations": 0,
+        "trade_count": 365,
+        "net_profit": -197.60882541304724,
+        "net_profit_per_trade": -0.5413940422275267,
+        "avg_winner": 8.728252804865184,
+        "avg_loser": -3.269694355378927,
+        "win_rate": 0.2273972602739726,
+        "expectancy_ci_low": -1.2011276590698172,
+        "expectancy_ci_high": 0.11336001058649825,
+        "per_trade_sharpe": -0.06270553212533399,
+        "deflated_sharpe": 0.0028044629935351,
+        "variants_tested_n": 18,
+        "total_fees": 200.28919479363213,
+        "total_funding_paid": -0.53658441013253,
+        "funding_events": 540,
+        "ending_balance": 302.39117458695375,
+        "conservative_growth_30d_pct": -5.372105105261826,
+        "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+      },
+      "stressed": {
+        "trades": 344,
+        "net_pnl": -332.20037214059874,
+        "mean_return": -0.003025911404862821,
+        "net_expectancy": -0.9656987562226708,
+        "ending_balance": 167.79962785940126,
+        "skipped_by_reason": {
+          "filtered_spot_demand_vs_oi": 140,
+          "min_notional_exceeds_risk_budget": 1,
+          "stress_skipped_fill": 33
+        }
+      },
+      "regimes": {
+        "bear": {
+          "trades": 89,
+          "net_pnl": 48.940745202552876,
+          "mean_return": 0.0017798959954300837
+        },
+        "bull": {
+          "trades": 59,
+          "net_pnl": -68.25508173681692,
+          "mean_return": -0.0026360068565837286
+        },
+        "sideways": {
+          "trades": 217,
+          "net_pnl": -178.29448887878303,
+          "mean_return": -0.0020320637752073976
+        }
+      },
+      "ledger_totals": {
+        "ENTRY_FEE": -100.18026374326004,
+        "EXIT_FEE": -100.10893105037209,
+        "FUNDING": 0.536584410132531,
+        "REALIZED_PNL": 2.1437849704525
+      },
+      "skipped_signals": {
+        "filtered_spot_demand_vs_oi": 139
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "name": "Research integrity",
+          "status": "PASS",
+          "checks": [
+            {
+              "name": "zero holdout leakage (last in-sample bar \u003c holdout start)",
+              "value": "2026-09-07T23:59:59Z",
+              "threshold": "\u003c 2026-09-08T00:00:00Z",
+              "pass": true
+            },
+            {
+              "name": "no lookahead (signal recomputed on truncated history)",
+              "value": "30/30 match",
+              "threshold": "all match",
+              "pass": true
+            },
+            {
+              "name": "frozen parameters",
+              "value": "2411c3df8b297f0d",
+              "threshold": "hash fixed before scoring",
+              "pass": true
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "name": "Profitability",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "trade count",
+              "value": "365",
+              "threshold": "\u003e= 30",
+              "pass": true
+            },
+            {
+              "name": "net expectancy per trade (USD)",
+              "value": "-0.54",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "block-bootstrap 95% CI lower bound",
+              "value": "-1.20",
+              "threshold": "\u003e 0",
+              "pass": false
+            },
+            {
+              "name": "deflated Sharpe (N=18)",
+              "value": "0.003",
+              "threshold": "\u003e= 0.95",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "name": "Robustness",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "regimes with data (\u003e=5 trades)",
+              "value": "3",
+              "threshold": "\u003e= 2",
+              "pass": true
+            },
+            {
+              "name": "profitable regimes",
+              "value": "bull 59 tr $-68.26; bear 89 tr $48.94; sideways 217 tr $-178.29",
+              "threshold": "\u003e= 2 profitable, \u003c= 1 losing",
+              "pass": false
+            },
+            {
+              "name": "stressed-cost net expectancy",
+              "value": "-0.97",
+              "threshold": "\u003e 0",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "name": "Capital protection ($500)",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "max drawdown %",
+              "value": "54.67",
+              "threshold": "\u003c= 30",
+              "pass": false
+            },
+            {
+              "name": "worst losing streak",
+              "value": "16",
+              "threshold": "\u003c= 12",
+              "pass": false
+            },
+            {
+              "name": "liquidations",
+              "value": "0",
+              "threshold": "0",
+              "pass": true
+            },
+            {
+              "name": "worst rolling 30-day balance",
+              "value": "422.82",
+              "threshold": "\u003e= 375",
+              "pass": true
+            },
+            {
+              "name": "freq lose half bankroll",
+              "value": "0.122",
+              "threshold": "\u003c= 0.05",
+              "pass": false
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "name": "Forward validation gate",
+          "status": "FAIL",
+          "checks": [
+            {
+              "name": "passed rounds 1-4",
+              "value": "no",
+              "threshold": "yes",
+              "pass": false
+            }
+          ],
+          "note": "Historical research edge and live Demo execution soak are separate. A 72h Demo execution soak validates plumbing (orders, stops, reconciliation) only, NOT profitable edge; edge needs \u003e= 30 shadow trades with positive net expectancy and zero signal/replay parity mismatches."
+        }
+      ],
+      "passed_rounds_1_to_4": false,
+      "forward_gate": "FAIL",
+      "frozen_for_shadow": false
+    }
+  ],
+  "ranking_by_conservative_growth": [
+    "c5_no_trade",
+    "c3_donchian_4h+spot_demand_vs_oi",
+    "c4_ema200_rsi+spot_demand_vs_oi",
+    "c2_btc_squeeze_flow+trend_channel+spot_demand_vs_oi",
+    "c1_btc_s4_squeeze+trend_channel+spot_demand_vs_oi"
+  ],
+  "decision": {
+    "frozen_challenger": "none",
+    "frozen_benchmark": "none",
+    "winner": "c5_no_trade",
+    "funding_recommendation": "DO_NOT_FUND",
+    "rationale": "No candidate passed knockout rounds 1-4 on in-sample walk-forward data; No trade wins by default."
+  },
+  "integrity": {
+    "in_sample_max_data_time": "2026-09-07T23:59:59.999Z",
+    "holdout_start": "2026-09-08T00:00:00Z",
+    "in_sample_isolated": true,
+    "holdout_evaluations": 0,
+    "lookahead_signals_checked": 120,
+    "lookahead_mismatches": 0
+  },
+  "adl": {
+    "available": false,
+    "note": "ADL quantile (/fapi/v1/adlQuantile) needs signed Demo credentials; unavailable in this run"
+  },
+  "protocol": [
+    "Chronological split: in-sample first 85%, untouched holdout final 15% (day-aligned).",
+    "In-sample research sees a truncated copy of every series (klines, mark, spot, funding, OI) ending strictly before the holdout start.",
+    "Walk-forward: 5 chronological folds after a 31-day warm-up; folds 1-3 choose fixed-TP vs trend exit for the squeeze candidates.",
+    "Folds 4-5 (fresh relative to exit selection) test single-factor ablations one at a time; at most one filter is kept and only if mean post-cost return per trade improves.",
+    "Every distinct variant evaluated counts toward N for the Deflated Sharpe Ratio.",
+    "Knockout rounds 1-4 and the $500 scorecard use in-sample walk-forward trades; ranking is by conservative expected compound growth.",
+    "At most one challenger and one benchmark are frozen; only they are evaluated once on the untouched holdout, with no feedback into selection or parameters. A holdout failure is not replaced by the next candidate.",
+    "If nothing survives, No trade wins and the recommendation is DO_NOT_FUND."
+  ],
+  "execution_assumptions": [
+    "Signals use closed bars only; entries fill at the next bar's open (last price) with slippage + half-spread.",
+    "Stops/take-profits/liquidations trigger on the MARK price candle range (live stops use workingType=MARK_PRICE); fills are market orders on last price, clamped to the last-price candle; gaps fill at the open.",
+    "If stop and take-profit are both touched in one candle, the stop fills first.",
+    "Isolated-margin liquidation price uses the first-bracket maintenance margin rate.",
+    "Funding is charged from actual Binance funding events at their real timestamps (variable interval), priced at the funding-time mark price.",
+    "Taker commission on both sides at actual fill notional; slippage/spread embedded in fill prices and reported separately.",
+    "Quantity is rounded down to the lot step; setups whose minimum notional exceeds the risk budget or leverage cap are skipped, never rounded up.",
+    "Thin-liquidity penalty multiplies slippage+spread when bar quote volume \u003c 50% of its trailing 24-bar median.",
+    "Stressed regime: 1.5x fees, 5bp slippage, 2bp half-spread, deterministic 10% skipped and 20% partial (60%) fills."
+  ],
+  "disclaimer": "Historical frequencies are empirical sample estimates from one realised BTC price path, not guaranteed future probabilities. Overlapping 30-day windows (one per start day) are NOT independent observations, so frequencies overstate effective sample size. First-passage frequencies use paths from each start day to the end of the evaluated window. Balances are trade-level (closed-trade) equity, not intra-trade mark-to-market."
+}

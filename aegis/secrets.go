@@ -3,19 +3,19 @@ package aegis
 // Required Encore Cloud secrets. Set via Encore dashboard or:
 // encore secret set --type prod,dev <Name>
 var secrets struct {
-	BinanceAPIKey        string
-	BinanceAPISecret     string
-	BinanceUseTestnet    string
-	AegisTradingEnabled  string
-	AegisCoreSwing       string
-	AegisAggressiveMode  string
-	AegisPaperMode       string
-	AegisEnv             string
-	AegisAdminToken      string
+	BinanceAPIKey       string
+	BinanceAPISecret    string
+	BinanceUseTestnet   string
+	AegisTradingEnabled string
+	AegisCoreSwing      string
+	AegisAggressiveMode string
+	AegisPaperMode      string
+	AegisEnv            string
+	AegisAdminToken     string
 }
 
-func binanceAPIKey() string       { return secrets.BinanceAPIKey }
-func binanceAPISecret() string    { return secrets.BinanceAPISecret }
+func binanceAPIKey() string        { return secrets.BinanceAPIKey }
+func binanceAPISecret() string     { return secrets.BinanceAPISecret }
 func binanceUseTestnetRaw() string { return secrets.BinanceUseTestnet }
 func aegisTradingEnabledRaw() string {
 	return secrets.AegisTradingEnabled

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, loginOperator, logoutOperator, operatorSession } from "@/lib/api";
 import { feedState, fresh, positionState, tradingMode, unknownOrder, value } from "@/lib/dashboard-state";
 import type { Result, TradingMode } from "@/lib/dashboard-state";
-import { alertTitle, coin, cohortLabel, direction, engineState, holdLabel, L, MISSING, money, number, percent, positivePrice, reason, ruleCheckLabel, sessionName, strategy, timeLabel } from "@/lib/wording";
+import { alertTitle, coin, cohortLabel, direction, engineState, holdLabel, L, MISSING, money, number, percent, positivePrice, reason, ruleCheckLabel, sessionName, strategyDisplay, timeLabel, tournamentStrategyDisplay } from "@/lib/wording";
 import type { AttributionData, BotConfig, BotStatus, ClosedTrade, DashboardTab, PlaybookStat, PositionLiveData, RiskEvent, SessionCockpit, SignalFeedEvent, SignalsData, StrategyRadarData, StrategyTruth, Summary, TournamentAPI } from "@/lib/types";
 
 type Data = Partial<{
@@ -86,7 +86,21 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
     pull("status", signal => read<BotStatus>("/status", signal));
     pull("position", signal => read<PositionLiveData>("/position/live", signal));
     pull("signals", signal => read<SignalsData>("/signals", signal));
-    pull("events", async signal => unwrap(await read<{events: RiskEvent[]}>("/risk-events", signal), "events"));
+    pull("events", async signal => {
+      const all: RiskEvent[] = [];
+      let offset = 0;
+      const limit = 100;
+      for (;;) {
+        const page = await read<{events: RiskEvent[]; total?: number}>(`/risk-events?limit=${limit}&offset=${offset}`, signal);
+        if (!page.ok) return page;
+        const rows = Array.isArray(page.value?.events) ? page.value.events : [];
+        all.push(...rows);
+        offset += limit;
+        if (!rows.length || all.length >= (page.value.total ?? all.length) || offset > 5000) {
+          return { ok: true, value: all, receivedAt: Date.now() };
+        }
+      }
+    });
     pull("config", signal => read<BotConfig>("/config/current", signal));
     if (tab === "overview") {
       pull("session", signal => read<SessionCockpit>("/signals/session", signal));
@@ -96,7 +110,22 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
     if (tab === "safety") pull("feed", async signal => unwrap(await read<{events: SignalFeedEvent[]}>("/signals/feed", signal), "events"));
     if (tab === "history" && modeRef.current !== "unknown") {
       const requestedMode = modeRef.current;
-      pull("trades", async signal => unwrap(await read<{trades: ClosedTrade[]}>(`/trades/closed?mode=${requestedMode === "practice" ? "paper" : requestedMode === "real" ? "live" : "demo"}`, signal), "trades"));
+      pull("trades", async signal => {
+        const mode = requestedMode === "practice" ? "paper" : requestedMode === "real" ? "live" : "demo";
+        const all: ClosedTrade[] = [];
+        let offset = 0;
+        const limit = 100;
+        for (;;) {
+          const page = await read<{trades: ClosedTrade[]; total?: number}>(`/trades/closed?mode=${mode}&limit=${limit}&offset=${offset}`, signal);
+          if (!page.ok) return page;
+          const rows = Array.isArray(page.value?.trades) ? page.value.trades : [];
+          all.push(...rows);
+          offset += limit;
+          if (!rows.length || all.length >= (page.value.total ?? all.length) || offset > 5000) {
+            return { ok: true, value: all, receivedAt: Date.now() };
+          }
+        }
+      });
     }
   }, [operator, tab]);
   useEffect(() => {
@@ -278,7 +307,7 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
         </Card>
       </section>
       <Card eyebrow="STATUS & CONTROLS" title={engineState(status?.state)}>
-        <p>{!canStart && (mode === "real" || ps === "unknown" || pending > 0) ? "Start is locked until safety checks pass. " : ""}{signalData && health === "reported-healthy" ? `${number(signalData.heartbeat?.symbolsScanned)} coins checked. ${number(signalData.signals?.length)} reported eligible setups.` : "Waiting for reliable strategy information."}</p>
+        <p>{!canStart && (mode === "real" || ps === "unknown" || pending > 0) ? "Start is locked until safety checks pass. " : ""}{signalData?.heartbeat?.scanStalled ? "Scan heartbeat is stalled." : signalData && health === "reported-healthy" ? `${number(signalData.heartbeat?.symbolsScanned)} coins checked. ${number(signalData.signals?.length)} reported eligible setups.` : "Waiting for reliable strategy information."}</p>
         <div className="metrics-grid compact">
           <Metric label="Scan schedule" v={sessionName(session?.session)} />
           <Metric label={L.risk} v={money(config?.riskPerTradeUsd)} />
@@ -291,15 +320,15 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
         </div> : <div className="actions"><button className="button secondary" onClick={() => setSignInOpen(true)}>Sign in to use controls</button><span className="small">Start, pause and kill require an operator session.</span></div>}
       </Card>
       <Card eyebrow="RECONCILIATION" title="Money check">
-        <p>{summary?.reconciliationVerified ? "Same-period reconciliation available." : "Not verified: legacy trade records are not bound to a specific exchange account. Combined ledger totals are withheld."}</p><Detail label="Compare verified totals"><div className="metrics-grid compact">
-          <Metric label={`Exchange ${L.realized}`} v={money(summary?.reconciliationVerified ? summary.exchange?.realizedPnl : undefined)} sign={summary?.exchange?.realizedPnl} />
-          <Metric label={`Ledger ${L.realized}`} v={money(summary?.reconciliationVerified ? summary.ledger?.realizedPnl : undefined)} sign={summary?.ledger?.realizedPnl} />
-          <Metric label={L.reconRealized} v={money(summary?.reconciliationVerified ? summary.reconciliation?.realizedPnl : undefined)} sign={summary?.reconciliation?.realizedPnl} />
-          <Metric label={L.reconNet} v={money(summary?.reconciliationVerified ? summary.reconciliation?.netPnl : undefined)} sign={summary?.reconciliation?.netPnl} />
-          <Metric label={`Exchange ${L.fees}`} v={money(summary?.reconciliationVerified ? summary.exchange?.feesPaid : undefined)} />
-          <Metric label={`Ledger ${L.fees}`} v={money(summary?.reconciliationVerified ? summary.ledger?.feesPaid : undefined)} />
-          <Metric label={`Exchange ${L.funding}`} v={money(summary?.reconciliationVerified ? summary.exchange?.fundingPaid : undefined)} />
-          <Metric label={`Ledger ${L.funding}`} v={money(summary?.reconciliationVerified ? summary.ledger?.fundingPaid : undefined)} />
+        <p>{summary?.reconciliationVerified ? "Same-period reconciliation available." : "Not verified: some trade records are not bound to this exchange account. Totals below still use the same 30-day window."}</p><Detail label="Compare 30-day totals"><div className="metrics-grid compact">
+          <Metric label={`Exchange ${L.realized}`} v={money(summary?.incomeVerified ? summary.exchange?.realizedPnl : undefined)} sign={summary?.exchange?.realizedPnl} />
+          <Metric label={`Ledger ${L.realized}`} v={money(summary?.ledger ? summary.ledger.realizedPnl : undefined)} sign={summary?.ledger?.realizedPnl} />
+          <Metric label={L.reconRealized} v={money(summary?.reconciliation ? summary.reconciliation.realizedPnl : undefined)} sign={summary?.reconciliation?.realizedPnl} />
+          <Metric label={L.reconNet} v={money(summary?.reconciliation ? summary.reconciliation.netPnl : undefined)} sign={summary?.reconciliation?.netPnl} />
+          <Metric label={`Exchange ${L.fees}`} v={money(summary?.incomeVerified ? summary.exchange?.feesPaid : undefined)} />
+          <Metric label={`Ledger ${L.fees}`} v={money(summary?.ledger ? summary.ledger.feesPaid : undefined)} />
+          <Metric label={`Exchange ${L.funding}`} v={money(summary?.incomeVerified ? summary.exchange?.fundingPaid : undefined)} />
+          <Metric label={`Ledger ${L.funding}`} v={money(summary?.ledger ? summary.ledger.fundingPaid : undefined)} />
         </div></Detail>
       </Card>
       <Card title="Research & performance"><p>Compare historical strategy tests separately from actual account results. A historical edge is not a forecast.</p><Link className="text-link" href="/scorecard">Open research scorecard</Link></Card>
@@ -308,20 +337,20 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
     {tab === "strategy" && <Card title="Market radar">
       <p>Rules met are not the chance of winning. Last engine scan: {timeLabel(signalData?.heartbeat?.lastScanAt)}</p>
       {!radar?.items?.length ? <div className="empty"><strong>{radar ? "Waiting for the first scan" : "Radar unavailable"}</strong><p>{number(radar?.universeSize ?? status?.universeSize)} configured coins. No fresh rows to show yet.</p></div> : <div className="watch-grid">
-        {radar.items.map(r => <article key={r.symbol} className="watch-row"><div className="watch-top"><strong>{coin(r.symbol)}</strong><span className="badge">{health !== "reported-healthy" ? "Unverified" : r.blockReason ? "Blocked" : r.triggered ? "Rules met" : "Waiting"}</span></div><p>{strategy(r.playbook)[0]} · {direction(r.side)}</p><div className="readiness"><span style={{width: `${Math.max(0, Math.min(100, r.readiness || 0))}%`}} /></div><p>{number(r.readiness)} / 100 rule progress</p><p>{reason(r.blockReason || r.waitReason)}</p><small>Next check: {timeLabel(r.nextBarCheck)}</small><Detail label="Rule checks and prices"><p>{cohortLabel(r.cohort)} · {positivePrice(r.price)} · spread {number(r.spreadBps,2)} bps</p>{(r.ruleChecks || []).map(c => <p key={c.name}>{c.pass ? "Pass" : "Wait"} · {ruleCheckLabel(c.name,c.detail)}: {number(c.value,4)} vs {number(c.target,4)}</p>)}</Detail></article>)}
+        {radar.items.map(r => <article key={r.symbol} className="watch-row"><div className="watch-top"><strong>{coin(r.symbol)}</strong><span className="badge">{health !== "reported-healthy" ? "Unverified" : r.blockReason ? "Blocked" : r.triggered ? "Rules met" : "Waiting"}</span></div><p>{strategyDisplay(r.playbook)} · {direction(r.side)}</p><div className="readiness"><span style={{width: `${Math.max(0, Math.min(100, r.readiness || 0))}%`}} /></div><p>{number(r.readiness)} / 100 rule progress</p><p>{reason(r.blockReason || r.waitReason)}</p><small>Next check: {timeLabel(r.nextBarCheck)}</small><Detail label="Rule checks and prices"><p>{cohortLabel(r.cohort)} · {positivePrice(r.price)} · spread {number(r.spreadBps,2)} bps{typeof r.spreadBps === "number" && r.spreadBps > 12 ? " · wide spread" : ""}</p>{(r.ruleChecks || []).map(c => <p key={c.name}>{c.pass ? "Pass" : "Wait"} · {ruleCheckLabel(c.name,c.detail)}: {number(c.value,4)} vs {number(c.target,4)}</p>)}</Detail></article>)}
       </div>}
     </Card>}
 
     {tab === "scorecard" && <Card title="Strategy research" eyebrow="RESEARCH ONLY">
-      {!report ? <><div className="empty"><strong>Research report not available</strong><p>{tournament?.reason || "No complete report has been published."} No performance claim can be made.</p><Detail label="Planned candidates"><p>{scorecardCandidates.join(", ")}</p></Detail></div>
+      {!report ? <><div className="empty"><strong>Research report not available</strong><p>{tournament?.reason || "No complete report has been published."} No performance claim can be made.</p><Detail label="Planned candidates"><p>{scorecardCandidates.map(id => tournamentStrategyDisplay(id)).join(", ")}</p></Detail></div>
       </> : <>
         <p>Historical research only. Generated: {timeLabel(report?.generated_at)}. This is not a recommendation to fund real trading.</p>
         <p className="small">{report?.decision?.rationale || ""}</p>
-        <div className="watch-grid">{report.candidates?.map(c => <article className="watch-row" key={c.spec.id}><h3>{c.spec.name || c.spec.id}</h3><div className="metrics-grid"><Metric label="Typical ending balance (30 days)" v={money(c.scorecard.median_30d_balance)}/><Metric label="Worst ending balance" v={money(c.scorecard.worst_rolling_30d_balance)}/><Metric label="Trades tested" v={number(c.scorecard.trade_count)}/><Metric label="Net per trade" v={money(c.scorecard.net_profit_per_trade)}/><Metric label="Lost half (historical windows)" v={percent(typeof c.scorecard.freq_lose_half_bankroll === "number" ? c.scorecard.freq_lose_half_bankroll*100 : undefined)}/><Metric label="Drawdown" v={percent(c.scorecard.worst_drawdown_pct)}/></div><p>Holdout: {c.holdout?.status || MISSING}</p><Detail label="Research methodology & uncertainty"><p>5th percentile: {money(c.scorecard.p05_ending_balance)} · confidence interval: {money(c.scorecard.expectancy_ci_low)} to {money(c.scorecard.expectancy_ci_high)} · deflated Sharpe: {number(c.scorecard.deflated_sharpe,3)}</p><p>{(c.rounds || []).map(r => `Round ${r.round}: ${r.status}`).join(" · ") || MISSING}</p><p>Cost assumptions, data periods and independent forward evidence must be inspected in the versioned research report.</p></Detail></article>)}</div>
+        <div className="watch-grid">{report.candidates?.map(c => <article className="watch-row" key={c.spec.id}><h3>{tournamentStrategyDisplay(c.spec.id, c.spec.name)}</h3><div className="metrics-grid"><Metric label="Typical ending balance (30 days)" v={money(c.scorecard.median_30d_balance)}/><Metric label="Worst ending balance" v={money(c.scorecard.worst_rolling_30d_balance)}/><Metric label="Trades tested" v={number(c.scorecard.trade_count)}/><Metric label="Net per trade" v={money(c.scorecard.net_profit_per_trade)}/><Metric label="Lost half (historical windows)" v={percent(typeof c.scorecard.freq_lose_half_bankroll === "number" ? c.scorecard.freq_lose_half_bankroll*100 : undefined)}/><Metric label="Drawdown" v={percent(c.scorecard.worst_drawdown_pct)}/></div><p>Holdout: {c.holdout?.status || MISSING}</p><Detail label="Research methodology & uncertainty"><p>5th percentile: {money(c.scorecard.p05_ending_balance)} · confidence interval: {money(c.scorecard.expectancy_ci_low)} to {money(c.scorecard.expectancy_ci_high)} · deflated Sharpe: {number(c.scorecard.deflated_sharpe,3)}</p><p>{(c.rounds || []).map(r => `Round ${r.round}: ${r.status}`).join(" · ") || MISSING}</p><p>Cost assumptions, data periods and independent forward evidence must be inspected in the versioned research report.</p></Detail></article>)}</div>
         <h3>{eliFixedVsTrend()}</h3>
         {!(report?.exit_comparisons || []).length ? <p>No exit comparison rows in this report.</p> : <div className="table-scroll"><table>
           <thead><tr><th>{L.candidate}</th><th>{L.fixedTpTrades}</th><th>{L.fixedTpReturn}</th><th>{L.trendTrades}</th><th>{L.trendReturn}</th><th>{L.chosenExit}</th></tr></thead>
-          <tbody>{(report?.exit_comparisons || []).map(e => <tr key={e.candidate}><td>{e.candidate}</td><td>{number(e.fixed_tp_trades)}</td><td>{percent(e.fixed_tp_mean_return * 100, 3)}</td><td>{number(e.trend_trades)}</td><td>{percent(e.trend_mean_return * 100, 3)}</td><td>{e.chosen}</td></tr>)}</tbody>
+          <tbody>{(report?.exit_comparisons || []).map(e => <tr key={e.candidate}><td>{tournamentStrategyDisplay(e.candidate)}</td><td>{number(e.fixed_tp_trades)}</td><td>{percent(e.fixed_tp_mean_return * 100, 3)}</td><td>{number(e.trend_trades)}</td><td>{percent(e.trend_mean_return * 100, 3)}</td><td>{e.chosen}</td></tr>)}</tbody>
         </table></div>}
       </>}
     </Card>}
@@ -337,7 +366,7 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
             <Metric label={L.liq} v={positivePrice(pos.liquidationPrice)} hint={distance === undefined ? "Not verified" : `${percent(distance)} from mark`} />
             <Metric label="Planned loss" v={money(pos.riskUsd)} /><Metric label="Leverage" v={pos.exchangeVerified ? number(pos.leverage) + "×" : MISSING}/><Metric label="Margin type" v={pos.marginType || MISSING}/>
           </div>
-          <Detail label="Order details"><p>{pos.playbook} · {pos.side} · {L.qty}: {number(pos.remainingQty,6)}</p><p>Hold limit: {holdLabel(maxHold)} · ADL: {pos.adlVerified ? number(pos.adlQuantile) : MISSING}</p><p>Entry ID: {pos.clientOrderId || MISSING} · SL: {pos.stopOrderId || MISSING} · TP: {pos.targetOrderId || pos.tpOrderId || MISSING}</p></Detail>
+          <Detail label="Order details"><p>{strategyDisplay(pos.playbook)} · {pos.side} · {L.qty}: {number(pos.remainingQty,6)}</p><p>Hold limit: {holdLabel(maxHold)} · ADL: {pos.adlVerified ? number(pos.adlQuantile) : MISSING}</p><p>Entry ID: {pos.clientOrderId || MISSING} · SL: {pos.stopOrderId || MISSING} · TP: {pos.targetOrderId || pos.tpOrderId || MISSING}</p></Detail>
         </>}
       </Card><Card title="Account safety"><p>Journal verification: {summary?.safetyVerified ? `${pending} unresolved records` : "unavailable"}. Pausing stops new entries. It does not close an existing trade. After a stop request, verify the exchange position and orders.</p></Card>
     </>}
@@ -352,13 +381,13 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
           <option value="holdSeconds">{L.hold}</option>
         </select></label>
       </div>
-      {!trades ? <p>Trade history unavailable.</p> : !visibleTrades.length ? <p>{filterCoin ? "No trades match your coin filter." : "No verified closed records were returned."}</p> : <><p className="small">Latest {number(trades.length)} records (maximum 100). Legacy exchange records may include Demo and real trades. They are not verified as belonging to this account.</p><div className="trade-list">{visibleTrades.map(t => <article key={t.id} className="trade-row"><div><strong>{coin(t.symbol)}</strong><span className="small">{direction(t.side)} · {timeLabel(t.exitTime)}</span></div><div><strong className={tone(t.netPnl)}>{money(t.netPnl)}</strong><span className="small">{reason(t.exitReason)}</span></div><Detail label="Fill details"><p>Gross {money(t.grossPnl)} · fees {money(t.fees)} · funding {money(t.funding)} · entry slippage {money(t.slippage)}</p><p>{t.side} · quantity {number(t.quantity,6)} · entry {positivePrice(t.entryPrice)} · exit {positivePrice(t.exitPrice)} · ID {t.id} · {t.mode}</p></Detail></article>)}</div></>}
+      {!trades ? <p>Trade history unavailable.</p> : !visibleTrades.length ? <p>{filterCoin ? "No trades match your coin filter." : "No verified closed records were returned."}</p> : <><p className="small">{number(trades.length)} records. Unscoped legacy rows are shown only when provenance cannot be proved.</p><div className="trade-list">{visibleTrades.map(t => <article key={t.id} className="trade-row"><div><strong>{coin(t.symbol)}</strong><span className="small">{direction(t.side)} · {timeLabel(t.exitTime)}</span></div><div><strong className={tone(t.netPnl)}>{money(t.netPnl)}</strong><span className="small">{reason(t.exitReason)}</span></div><Detail label="Fill details"><p>Gross {money(t.grossPnl)} · fees {money(t.fees)} · funding {money(t.funding)} · entry slippage {money(t.slippage)}</p><p>{t.side} · quantity {number(t.quantity,6)} · entry {positivePrice(t.entryPrice)} · exit {positivePrice(t.exitPrice)} · ID {t.id} · {t.environment === "demo" || t.mode === "demo" ? "Demo" : t.mode === "paper" ? "Paper" : t.mode === "unscoped" || !t.environment ? "Unscoped legacy" : t.mode}</p></Detail></article>)}</div></>}
 
     </Card>}
 
     {tab === "safety" && <><Card title="Safety alerts" eyebrow="CHECKS">
       {!groupedEvents ? <p>Unable to load alerts. This does not mean everything is safe.</p> : !groupedEvents.length ? <p>No recent alerts returned. This is not proof that all orders and protections are safe.</p> : groupedEvents.map(e => <article key={`${e.id}-${e.title || e.message}`} className="event"><strong>{alertTitle(e)}</strong><span className="small">{timeLabel(e.timestamp)} · {L.severity}: {e.severity || MISSING} · {L.resolved}: {e.resolved ? "yes" : "not confirmed"}{e.count && e.count > 1 ? ` · repeated ${e.count} times` : ""}</span><Detail><p>{e.message}</p><p>Raw type: {e.type} · Action: {e.actionTaken || MISSING}</p></Detail></article>)}
-    </Card><Card title={L.engineLog}><Detail label="Show technical messages">{!feed ? <p>Log unavailable.</p> : feed.map((e, i) => <p key={i}>{timeLabel(e.at)} · {e.level || "info"} · {e.source || "engine"} · {e.symbol || ""} · {e.message}</p>)}</Detail></Card></>}
+    </Card><Card title={L.engineLog}><Detail label="Show technical messages">{!feed ? <p>Log unavailable.</p> : feed.filter(e => (e.level || "info") !== "debug").map((e, i) => <p key={i}>{timeLabel(e.at)} · {e.level || "info"} · {e.source || "engine"} · {e.symbol || ""} · {e.message}</p>)}</Detail></Card></>}
 
     {tab === "settings" && <Card title="Risk limits" eyebrow="LIMITS">
       {!config || !settings ? <p>Settings unavailable. Reopen this tab after the data loads.</p> : <form className="settings" onSubmit={e => {

@@ -45,6 +45,28 @@ const strategies: Record<string, [string, string]> = {
 export function strategy(id?: string) {
   return (id && strategies[id]) || ["Strategy", "The engine has not supplied a plain-language rule for this strategy."];
 }
+export function strategyDisplay(id?: string) {
+  const [name, explanation] = strategy(id);
+  return eli(name, explanation);
+}
+
+const tournamentStrategies: Record<string, [string, string]> = {
+  c1_btc_s4_squeeze: ["S4 Squeeze Breakout", "Looks for price to leave a tight recent range after volatility has narrowed."],
+  c2_btc_squeeze_flow: ["S4 Squeeze with Flow", "Looks for a squeeze breakout only when trading flow agrees with the move."],
+  c3_donchian_4h: ["Donchian 4h Breakout", "Looks for price to break the recent 4-hour high or low."],
+  c4_ema200_rsi: ["EMA200 RSI Pullback", "Looks for a pullback toward the long-term average while momentum cools."],
+  c5_no_trade: ["No Trade", "Stays flat when none of the tested strategies earned the right to trade."],
+};
+export function tournamentStrategyDisplay(id?: string, fallback?: string) {
+  const base = (id || "").split("+")[0];
+  if (base && tournamentStrategies[base]) {
+    const [name, explanation] = tournamentStrategies[base];
+    return eli(name, explanation);
+  }
+  if (id && strategies[id]) return strategyDisplay(id);
+  if (fallback) return fallback;
+  return id || "Strategy";
+}
 
 export function ruleCheckLabel(name?: string, detail?: string) {
   const labels: Record<string, string> = {
@@ -56,8 +78,8 @@ export function ruleCheckLabel(name?: string, detail?: string) {
     rsi_band: "RSI Band",
   };
   if (name && labels[name]) return labels[name];
-  if (detail) return eli(detail, "live rule check from the assigned strategy");
-  return "Rule Check";
+  if (detail) return detail;
+  return "Rule check";
 }
 
 export function cohortLabel(cohort?: string) {
@@ -83,6 +105,7 @@ const reasons: Record<string, string> = {
   consecutive_losses: "Paused after consecutive losses.",
   gates_blocked: "One or more safety or strategy checks have not passed.",
   await_setup: "The strategy's rules are not met yet.",
+  wide_spread: "Spread is too wide to enter safely.",
   waiting_squeeze: "Waiting for ATR to coil inside the 20-bar squeeze band.",
   waiting_range_break: "Squeeze is on; waiting for a 10-bar high/low break.",
   waiting_ema21: "Range broke; waiting for close vs EMA21 confirmation.",
@@ -117,13 +140,14 @@ export function alertTitle(e: { title?: string; type?: string; message?: string;
   if (e.title) return e.title;
   const action = e.actionTaken || "";
   const message = e.message || "";
-  if (e.type === "guardian" && action === "emergency_close") return "Guardian emergency close (safety flatten of the open trade)";
-  if (e.type === "guardian" && action === "reconcile_close") return "Guardian reconciled a flat exchange position (books matched a closed trade)";
-  if (e.type === "guardian" && /missing_exchange_stop/i.test(message)) return "Guardian found a missing exchange stop (protective order was not on the book)";
-  if (e.type === "guardian") return `Guardian safety check failed (${message || "no detail supplied"})`;
-  if (e.type === "stop_failed") return "Protective stop could not be placed (trade protection failed)";
-  if (e.type === "tp_failed") return "Profit-target order could not be placed (take-profit order failed)";
-  if (e.type === "state_mismatch") return "Saved position and exchange position disagree (records need a check)";
+  if (e.type === "guardian" && action === "emergency_close") return "Guardian emergency close";
+  if (e.type === "guardian" && action === "reconcile_close") return "Guardian reconciled a flat exchange position";
+  if (e.type === "guardian" && /missing_exchange_stop/i.test(message)) return "Guardian found a missing exchange stop";
+  if (e.type === "guardian" && action === "pause") return "Guardian read paused";
+  if (e.type === "guardian") return "Guardian safety check failed";
+  if (e.type === "stop_failed") return "Protective stop could not be placed";
+  if (e.type === "tp_failed") return "Profit-target order could not be placed";
+  if (e.type === "state_mismatch") return "Saved position and exchange position disagree";
   return reason(e.type) !== "No reason reported by the engine." ? reason(e.type) : (message || MISSING);
 }
 

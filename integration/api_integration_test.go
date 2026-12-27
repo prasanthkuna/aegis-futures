@@ -44,7 +44,7 @@ func apiUp() bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode < 500
+	return resp.StatusCode < 500 || resp.StatusCode == 401
 }
 
 func requireAPI(t *testing.T) {
@@ -149,7 +149,7 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 	}
 	token := requireToken(t)
 
-	resp, b := doJSON(t, http.MethodGet, "/status", "", "")
+	resp, b := doJSON(t, http.MethodGet, "/status", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d %s", resp.StatusCode, string(b))
 	}
@@ -205,7 +205,7 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 		t.Fatalf("paper execute must report a paper fill: %s", string(lastBody))
 	}
 
-	resp, b = doJSON(t, http.MethodGet, "/position/live", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/position/live", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("position/live %d %s", resp.StatusCode, string(b))
 	}
@@ -238,7 +238,7 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 		t.Fatal("paper execute did not persist an open paper position in Postgres")
 	}
 
-	resp, b = doJSON(t, http.MethodGet, "/status", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/status", token, "")
 	_ = json.Unmarshal(b, &st)
 	if st.LiveOrderAttempts != 0 {
 		t.Fatalf("paper execute attempted %d live order requests", st.LiveOrderAttempts)
@@ -248,7 +248,7 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 	if resp.StatusCode >= 400 {
 		t.Fatalf("paper kill failed: %d %s", resp.StatusCode, string(b))
 	}
-	resp, b = doJSON(t, http.MethodGet, "/position/live", "", "")
+	resp, b = doJSON(t, http.MethodGet, "/position/live", token, "")
 	var after struct {
 		HasPosition bool `json:"hasPosition"`
 	}
@@ -294,7 +294,8 @@ func TestEncoreExecutePaperModeIsolation(t *testing.T) {
 
 func TestEncoreConfigLockedProfile(t *testing.T) {
 	requireAPI(t)
-	resp, b := doJSON(t, http.MethodGet, "/config/current", "", "")
+	token := adminToken()
+	resp, b := doJSON(t, http.MethodGet, "/config/current", token, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("config/current %d %s", resp.StatusCode, string(b))
 	}

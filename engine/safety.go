@@ -28,6 +28,12 @@ func (rt *Runtime) persistPosition(ctx context.Context, pos *guardian.InternalPo
 	if rt.Ledger == nil || pos == nil {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	status := pos.Status
 	if status == "" {
 		status = "open"
@@ -40,6 +46,7 @@ func (rt *Runtime) persistPosition(ctx context.Context, pos *guardian.InternalPo
 		Playbook: pos.Playbook, Paper: pos.Paper, RiskUSD: pos.RiskUSD, Fees: pos.Fees, Unprotected: pos.Unprotected,
 		EntryOrderID: pos.EntryOrderID, EntryClientOrderID: pos.EntryClientOrderID,
 		CloseOrderID: pos.CloseOrderID, CloseClientOrderID: pos.CloseClientOrderID,
+		Environment: rt.Environment, AccountKey: rt.AccountKey, Cohort: config.CohortForSymbol(pos.Symbol),
 	})
 	if err != nil {
 		log.Printf("persist position: %v", err)
@@ -232,6 +239,12 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 	if pos.Paper {
 		mode = "paper"
 	}
+	env := "live"
+	if pos.Paper {
+		env = "paper"
+	} else if config.IsDemoNetwork() {
+		env = "demo"
+	}
 	credited := true
 	if rt.Ledger != nil {
 		trade := ledger.ClosedTrade{
@@ -242,6 +255,7 @@ func (rt *Runtime) recordLiveClose(ctx context.Context, pos *guardian.InternalPo
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: mode, ReconciliationStatus: "verified",
 			PositionID: pos.ID, EntryOrderID: pos.EntryOrderID, CloseOrderID: pos.CloseOrderID,
+			Environment: env, AccountKey: rt.AccountKey, Cohort: config.CohortForSymbol(pos.Symbol),
 		}
 		var err error
 		if pos.ID > 0 {
@@ -337,6 +351,7 @@ func (rt *Runtime) RetryReconcile(ctx context.Context, pos *guardian.InternalPos
 			NetPnL: net, RMultiple: rMult, ExitReason: reason, Playbook: pos.Playbook,
 			Session: pos.Session, Mode: "live", ReconciliationStatus: "verified",
 			PositionID: pos.ID, EntryOrderID: pos.EntryOrderID, CloseOrderID: pos.CloseOrderID,
+			Environment: rt.Environment, AccountKey: rt.AccountKey, Cohort: config.CohortForSymbol(pos.Symbol),
 		}
 		var perr error
 		if pos.ID > 0 {
@@ -369,6 +384,7 @@ func (rt *Runtime) persistPaperClose(ctx context.Context, pos *guardian.Internal
 			Leverage: config.Live.Get().MaxLeverage, GrossPnL: t.GrossPnL, Fees: t.Fees,
 			NetPnL: t.NetPnL, RMultiple: t.RMultiple, ExitReason: t.ExitReason, Playbook: t.Playbook,
 			Session: t.Session, Mode: "paper", PositionID: pos.ID,
+			Environment: "paper", AccountKey: rt.AccountKey, Cohort: config.CohortForSymbol(pos.Symbol),
 		}
 		if pos.ID > 0 {
 			var err error
@@ -552,10 +568,16 @@ func (rt *Runtime) liveTakerFeeRate(ctx context.Context, symbol string) (float64
 		client = rt.Binance
 	}
 	if client == nil {
+		if config.IsPaperMode() {
+			return 0.0005, nil
+		}
 		return 0, fmt.Errorf("live commission rate unavailable")
 	}
 	cr, err := client.CommissionRate(ctx, symbol)
 	if err != nil {
+		if config.IsPaperMode() {
+			return 0.0005, nil
+		}
 		return 0, err
 	}
 	rate := binanceex.ParseFloat(cr.TakerCommissionRate)
@@ -743,9 +765,19 @@ func (rt *Runtime) StartBot(ctx context.Context) error {
 		rt.Risk.SetStateMismatch(false)
 	}
 	if snap.KillSwitch {
-		if rt.Execution != nil && rt.Execution.Client != nil && !config.IsPaperMode() {
-			if err := rt.Execution.FlattenOwned(ctx); err != nil {
-				return fmt.Errorf("kill switch active and flatten incomplete: %w", err)
+		pos := rt.OpenPosition()
+		if !config.IsPaperMode() {
+			if rt.Guardian == nil {
+				return fmt.Errorf("cannot clear kill switch: guardian unavailable")
+			}
+			vctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			res := rt.Guardian.Verify(vctx, pos)
+			cancel()
+			if !res.OK {
+				return fmt.Errorf("cannot clear kill switch until the exchange position is verified: %s", res.Details)
+			}
+			if pos != nil && !pos.Paper {
+				rt.recordLifecycle("resume", pos.Symbol, "info", "engine", "kill switch cleared; open position left in place")
 			}
 		}
 		rt.Risk.ClearKill()

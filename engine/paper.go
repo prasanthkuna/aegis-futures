@@ -16,7 +16,7 @@ func (rt *Runtime) closePaperPosition(ctx context.Context, pos *guardian.Interna
 	}
 	rate, err := rt.liveTakerFeeRate(ctx, pos.Symbol)
 	if err != nil {
-		return PaperTrade{}, err
+		rate = 0.0005
 	}
 	return rt.paper.Close(pos, mark, reason, rate), nil
 }

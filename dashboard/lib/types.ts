@@ -130,6 +130,7 @@ export type EngineHeartbeat = {
   marketDataHealthy: boolean;
   botState: string;
   universeSize: number;
+  scanStalled?: boolean;
 };
 
 export type SignalFeedEvent = {
@@ -246,6 +247,7 @@ export type ClosedTrade = {
   holdSeconds?: number;
   slippage?: number;
   cohort?: string;
+  environment?: string;
 };
 
 export type RiskEvent = {

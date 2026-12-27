@@ -110,6 +110,17 @@ func (s *Service) Signals(ctx context.Context, h *AdminAuth) (*SignalsResponse, 
 		return nil, err
 	}
 	out := s.rankSignals(ctx)
+	hb := out.Heartbeat
+	hb.BotState = string(s.rt.State())
+	hb.MarketDataHealthy = s.rt.LastRank().Heartbeat.MarketDataHealthy
+	if !hb.LastScanAt.IsZero() && time.Since(hb.LastScanAt) > 15*time.Second {
+		hb.ScanStalled = true
+	}
+	if snap := s.rt.Risk.Get(); snap.KillSwitch {
+		hb.BotState = "KILL_SWITCH"
+	} else if snap.Paused && hb.BotState == "SCANNING" {
+		hb.BotState = "PAUSED"
+	}
 	resp := &SignalsResponse{
 		Universe:  out.Universe,
 		Signals:   out.Signals,
@@ -117,7 +128,7 @@ func (s *Service) Signals(ctx context.Context, h *AdminAuth) (*SignalsResponse, 
 		Session:   out.Session,
 		Floor:     out.Floor,
 		Regime:    out.Regime,
-		Heartbeat: out.Heartbeat,
+		Heartbeat: hb,
 		Narrative: out.Narrative,
 	}
 	if resp.Universe == nil {
@@ -240,6 +251,9 @@ func (s *Service) PositionLive(ctx context.Context, h *AdminAuth) (*PositionLive
 	if err := h.readCheck(); err != nil {
 		return nil, err
 	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	pos := s.rt.OpenPosition()
 	// A local nil pointer is not proof that the account is flat.
 	if pos == nil {

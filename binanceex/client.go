@@ -20,6 +20,8 @@ type Client struct {
 	net        Network
 	httpClient *http.Client
 	Filters    *FilterCache
+	limiter    *ipLimiter
+	cache      *readCache
 }
 
 func NewClient(key, secret string, testnet bool) *Client {
@@ -28,11 +30,21 @@ func NewClient(key, secret string, testnet bool) *Client {
 
 func NewClientWithNetwork(key, secret string, net Network) *Client {
 	return &Client{
-		key:        key,
-		secret:     secret,
-		net:        net,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		Filters:    NewFilterCache(),
+		key:    key,
+		secret: secret,
+		net:    net,
+		httpClient: &http.Client{
+			Timeout: 8 * time.Second,
+			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
+				MaxIdleConns:        32,
+				MaxIdleConnsPerHost: 8,
+				IdleConnTimeout:     30 * time.Second,
+			},
+		},
+		Filters: NewFilterCache(),
+		limiter: limiterFor(net.RESTBase),
+		cache:   newReadCache(),
 	}
 }
 
@@ -184,8 +196,44 @@ func (c *Client) signedParams(params url.Values) url.Values {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, signed bool, params url.Values) ([]byte, error) {
+	if c.cache == nil {
+		c.cache = newReadCache()
+	}
+	if c.limiter == nil {
+		c.limiter = limiterFor(c.net.RESTBase)
+	}
+	cacheKey := ""
+	if method == http.MethodGet && signed && cacheableSignedGET(path) {
+		cacheKey = path + "?" + CanonicalQuery(params)
+		return c.cache.do(ctx, cacheKey, func() ([]byte, error) {
+			return c.doOnce(ctx, method, path, signed, params)
+		})
+	}
+	body, err := c.doOnce(ctx, method, path, signed, params)
+	if err == nil && method != http.MethodGet {
+		c.cache.invalidate()
+	}
+	return body, err
+}
+
+func (c *Client) doOnce(ctx context.Context, method, path string, signed bool, params url.Values) ([]byte, error) {
 	if params == nil {
 		params = url.Values{}
+	} else {
+		clone := url.Values{}
+		for k, vs := range params {
+			clone[k] = append([]string(nil), vs...)
+		}
+		params = clone
+	}
+	timeout := defaultReadWait
+	if method != http.MethodGet {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := withDefaultTimeout(ctx, timeout)
+	defer cancel()
+	if err := c.limiter.wait(ctx); err != nil {
+		return nil, err
 	}
 	u := c.net.RESTBase + path
 	if signed {
@@ -211,9 +259,25 @@ func (c *Client) do(ctx context.Context, method, path string, signed bool, param
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, classifyHTTPError(method, path, resp.StatusCode, string(body))
+		apiErr := classifyHTTPError(method, path, resp.StatusCode, string(body))
+		if e, ok := apiErr.(*APIError); ok {
+			e.RetryAfter = parseRetryAfter(resp.Header)
+			if e.RateLimited || e.IPBanned {
+				c.limiter.noteRateLimit(e.RetryAfter, e.IPBanned)
+			}
+		}
+		return nil, apiErr
 	}
+	c.limiter.noteSuccess()
 	return body, nil
+}
+
+// RateLimitedUntil is the shared IP backoff deadline after 429/418.
+func (c *Client) RateLimitedUntil() time.Time {
+	if c == nil || c.limiter == nil {
+		return time.Time{}
+	}
+	return c.limiter.BackoffUntil()
 }
 
 func (c *Client) Get(ctx context.Context, path string, signed bool, params url.Values) ([]byte, error) {
@@ -487,6 +551,28 @@ func (c *Client) Income(ctx context.Context, symbol, incomeType string, startTim
 	return c.IncomeWindow(ctx, symbol, incomeType, startTimeMs, 0)
 }
 
+// IncomeAll pages /fapi/v1/income until the window is complete.
+func (c *Client) IncomeAll(ctx context.Context, symbol, incomeType string, startTimeMs, endTimeMs int64) ([]IncomeRecord, error) {
+	var all []IncomeRecord
+	start := startTimeMs
+	for page := 0; page < 50; page++ {
+		rows, err := c.IncomeWindow(ctx, symbol, incomeType, start, endTimeMs)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		if len(rows) < 1000 {
+			return all, nil
+		}
+		last := rows[len(rows)-1].Time
+		if last <= start {
+			return nil, fmt.Errorf("income pagination stalled at %d", last)
+		}
+		start = last + 1
+	}
+	return nil, fmt.Errorf("income window exceeded pagination cap")
+}
+
 func (c *Client) IncomeWindow(ctx context.Context, symbol, incomeType string, startTimeMs, endTimeMs int64) ([]IncomeRecord, error) {
 	p := url.Values{}
 	if symbol != "" {
@@ -528,12 +614,9 @@ func (c *Client) LoadAccountBuckets(ctx context.Context, startTimeMs int64) (Acc
 		}
 		*f.dest = v
 	}
-	rows, err := c.IncomeWindow(ctx, "", "", startTimeMs, 0)
+	rows, err := c.IncomeAll(ctx, "", "", startTimeMs, 0)
 	if err != nil {
 		return out, err
-	}
-	if len(rows) >= 1000 {
-		return out, fmt.Errorf("income window may be truncated; reconciliation unavailable")
 	}
 	for _, rec := range rows {
 		v, err := strconv.ParseFloat(strings.TrimSpace(rec.Income), 64)

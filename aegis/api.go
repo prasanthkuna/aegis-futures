@@ -28,9 +28,9 @@ type AdminAuth struct {
 
 func (h *AdminAuth) readCheck() error {
 	if h == nil {
-		return CheckAdminToken(adminToken(), "", "production")
+		return CheckAdminToken(adminToken(), "", aegisEnv())
 	}
-	return CheckAdminToken(adminToken(), extractBearer(h.Authorization, h.XAegisAdminToken), "production")
+	return CheckAdminToken(adminToken(), extractBearer(h.Authorization, h.XAegisAdminToken), aegisEnv())
 }
 
 func (h *AdminAuth) check() error {
@@ -240,9 +240,7 @@ func (s *Service) DashboardSummary(ctx context.Context, h *AdminAuth) (*model.Da
 				sum.DepositsTransfers = buckets.Transfers
 			}
 		}
-		// The exchange income window is 30 days; the legacy ledger is cumulative
-		// and does not identify the exchange account. Never present this as reconciled.
-		sum.ReconciliationVerified = false
+		s.applyReconciliation(ctx, sum, ledgerMode)
 
 		sum.CurrentDrawdown = s.maxDrawdown(ctx)
 	}
@@ -266,6 +264,12 @@ func (s *Service) DashboardSummary(ctx context.Context, h *AdminAuth) (*model.Da
 }
 
 func (s *Service) consistentUnrealized(ctx context.Context) float64 {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	pos := s.rt.OpenPosition()
 	if pos == nil {
 		return 0
@@ -445,6 +449,9 @@ func (s *Service) OpenPositions(ctx context.Context, h *AdminAuth) (*OpenPositio
 	if err := h.readCheck(); err != nil {
 		return nil, err
 	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	pos := s.rt.OpenPosition()
 	if pos == nil {
 		return &OpenPositionsResponse{Positions: []model.OpenPositionView{}}, nil
@@ -499,16 +506,22 @@ type ClosedTrade struct {
 	HoldSeconds int64      `json:"holdSeconds"`
 	Slippage    *float64   `json:"slippage,omitempty"`
 	Cohort      string     `json:"cohort"`
+	Environment string     `json:"environment"`
 }
 
 type ClosedTradesQuery struct {
 	Authorization    string `header:"Authorization"`
 	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
 	Mode             string `query:"mode"`
+	Limit            int    `query:"limit"`
+	Offset           int    `query:"offset"`
 }
 
 type TradesResponse struct {
 	Trades []ClosedTrade `json:"trades"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
 }
 
 //encore:api public method=GET path=/trades/closed
@@ -516,7 +529,7 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 	if q == nil {
 		return nil, &errs.Error{Code: errs.Unauthenticated, Message: "operator auth required"}
 	}
-	if err := CheckAdminToken(adminToken(), extractBearer(q.Authorization, q.XAegisAdminToken), "production"); err != nil {
+	if err := CheckAdminToken(adminToken(), extractBearer(q.Authorization, q.XAegisAdminToken), aegisEnv()); err != nil {
 		return nil, err
 	}
 	mode := "live"
@@ -526,8 +539,13 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 	if q != nil && strings.TrimSpace(q.Mode) != "" {
 		mode = strings.ToLower(strings.TrimSpace(q.Mode))
 	}
-	if mode == "demo" {
-		mode = "live" // demo fills persist as live-mode ledger rows on the demo account
+	limit := 100
+	offset := 0
+	if q != nil && q.Limit > 0 && q.Limit <= 500 {
+		limit = q.Limit
+	}
+	if q != nil && q.Offset > 0 {
+		offset = q.Offset
 	}
 	if paperModeEnabled() && s.rt.PaperLedger() != nil && mode == "paper" {
 		raw := s.rt.PaperLedger().ClosedTrades()
@@ -548,18 +566,33 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 				Mode: "paper", HoldSeconds: hold, Cohort: config.CohortForSymbol(t.Symbol),
 			})
 		}
-		return &TradesResponse{Trades: trades}, nil
+		return &TradesResponse{Trades: trades, Total: len(trades), Limit: limit, Offset: offset}, nil
 	}
+	envFilter := ""
+	if mode == "demo" {
+		envFilter = "demo"
+		mode = "live"
+	} else if mode == "live" || mode == "real" {
+		envFilter = "live"
+		mode = "live"
+	}
+	var total int
+	_ = db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM trades t
+		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+	`, mode, envFilter).Scan(&total)
 	rows, err := db.Query(ctx, `
 		SELECT t.id, t.symbol, t.side, t.entry_time, t.exit_time, t.entry_price, t.exit_price,
 			t.quantity, t.gross_pnl, t.fees, t.funding, t.net_pnl, t.r_multiple,
 			t.exit_reason, t.trade_score, t.session, COALESCE(t.entry_reason,''), t.mode,
-			o.price, COALESCE(o.avg_price, t.entry_price)
+			o.price, COALESCE(o.avg_price, t.entry_price), COALESCE(t.environment,''), COALESCE(t.cohort,'')
 		FROM trades t
 		LEFT JOIN orders o ON o.id = t.entry_order_id
 		WHERE t.exit_time IS NOT NULL AND t.mode = $1 AND COALESCE(t.reconciliation_status, '') IN ('verified','VERIFIED')
-		ORDER BY t.exit_time DESC LIMIT 100
-	`, mode)
+			AND ($2 = '' OR COALESCE(t.environment,'') = $2 OR ($2 = 'demo' AND COALESCE(t.environment,'') = '') OR ($2 = 'unscoped' AND COALESCE(t.environment,'') = ''))
+		ORDER BY t.exit_time DESC LIMIT $3 OFFSET $4
+	`, mode, envFilter, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -568,10 +601,11 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 	for rows.Next() {
 		var t ClosedTrade
 		var planned, filled sql.NullFloat64
+		var storedCohort string
 		if err := rows.Scan(&t.ID, &t.Symbol, &t.Side, &t.EntryTime, &t.ExitTime,
 			&t.EntryPrice, &t.ExitPrice, &t.Quantity, &t.GrossPnL, &t.Fees, &t.Funding,
 			&t.NetPnL, &t.RMultiple, &t.ExitReason, &t.TradeScore, &t.Session, &t.Playbook, &t.Mode,
-			&planned, &filled); err != nil {
+			&planned, &filled, &t.Environment, &storedCohort); err != nil {
 			return nil, err
 		}
 		if t.ExitTime != nil && !t.EntryTime.IsZero() {
@@ -581,10 +615,19 @@ func (s *Service) ClosedTrades(ctx context.Context, q *ClosedTradesQuery) (*Trad
 			slip := math.Abs(filled.Float64-planned.Float64) * t.Quantity
 			t.Slippage = &slip
 		}
-		t.Cohort = config.CohortForSymbol(t.Symbol)
+		if storedCohort != "" {
+			t.Cohort = storedCohort
+		} else {
+			t.Cohort = ""
+		}
+		if t.Environment == "demo" {
+			t.Mode = "demo"
+		} else if t.Environment == "" && t.Mode == "live" {
+			t.Mode = "unscoped"
+		}
 		trades = append(trades, t)
 	}
-	return &TradesResponse{Trades: trades}, nil
+	return &TradesResponse{Trades: trades, Total: total, Limit: limit, Offset: offset}, nil
 }
 
 type PnLPoint struct {
@@ -646,19 +689,42 @@ type RiskEvent struct {
 	Title       string    `json:"title"`
 }
 
+type RiskEventsQuery struct {
+	Authorization    string `header:"Authorization"`
+	XAegisAdminToken string `header:"X-Aegis-Admin-Token"`
+	Limit            int    `query:"limit"`
+	Offset           int    `query:"offset"`
+}
+
 type RiskEventsResponse struct {
 	Events []RiskEvent `json:"events"`
+	Total  int         `json:"total"`
+	Limit  int         `json:"limit"`
+	Offset int         `json:"offset"`
 }
 
 //encore:api public method=GET path=/risk-events
-func (s *Service) RiskEvents(ctx context.Context, h *AdminAuth) (*RiskEventsResponse, error) {
-	if err := h.readCheck(); err != nil {
+func (s *Service) RiskEvents(ctx context.Context, q *RiskEventsQuery) (*RiskEventsResponse, error) {
+	if q == nil {
+		return nil, &errs.Error{Code: errs.Unauthenticated, Message: "operator auth required"}
+	}
+	if err := CheckAdminToken(adminToken(), extractBearer(q.Authorization, q.XAegisAdminToken), aegisEnv()); err != nil {
 		return nil, err
 	}
+	limit := 100
+	offset := 0
+	if q.Limit > 0 && q.Limit <= 500 {
+		limit = q.Limit
+	}
+	if q.Offset > 0 {
+		offset = q.Offset
+	}
+	var total int
+	_ = db.QueryRow(ctx, `SELECT COUNT(*) FROM risk_events`).Scan(&total)
 	rows, err := db.Query(ctx, `
 		SELECT id, timestamp, severity, type, symbol, message, action_taken, resolved
-		FROM risk_events ORDER BY resolved ASC NULLS FIRST, created_at DESC LIMIT 100
-	`)
+		FROM risk_events ORDER BY resolved ASC NULLS FIRST, created_at DESC LIMIT $1 OFFSET $2
+	`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -674,7 +740,7 @@ func (s *Service) RiskEvents(ctx context.Context, h *AdminAuth) (*RiskEventsResp
 		e.Count = 1
 		raw = append(raw, e)
 	}
-	return &RiskEventsResponse{Events: groupRiskEvents(raw)}, nil
+	return &RiskEventsResponse{Events: groupRiskEvents(raw), Total: total, Limit: limit, Offset: offset}, nil
 }
 
 func alertTitle(e RiskEvent) string {

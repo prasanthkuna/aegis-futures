@@ -63,6 +63,13 @@ func initService() (*Service, error) {
 	cg := coinglass.NewClient("")
 
 	rt := engine.NewRuntime(hub, uni, r, ex, g, led, tg, cg, bc)
+	rt.AccountKey = accountFingerprint()
+	rt.Environment = currentEnvironment()
+	led.Environment = rt.Environment
+	led.AccountKey = rt.AccountKey
+	if err := led.EnsureAccountIdentity(context.Background(), rt.Environment, rt.AccountKey, net.RESTBase); err != nil {
+		log.Printf("account identity mismatch: stored identity does not match this process; historical rows stay unscoped")
+	}
 	if paperModeEnabled() {
 		rt.Binance = marketClient
 		rt.Execution = ex

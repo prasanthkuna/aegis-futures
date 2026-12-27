@@ -130,6 +130,8 @@ type EngineHeartbeat struct {
 	BotState string `json:"botState"`
 
 	UniverseSize int `json:"universeSize"`
+
+	ScanStalled bool `json:"scanStalled"`
 }
 
 type SignalFeedEvent struct {
