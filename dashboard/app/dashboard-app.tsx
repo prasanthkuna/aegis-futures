@@ -411,5 +411,5 @@ export default function DashboardApp({ tab }: { tab: DashboardTab }) {
 }
 
 function eliFixedVsTrend() {
-  return "Fixed TP vs Trend Exit (locked profit target compared with riding the move)";
+  return "Fixed TP vs Trend Exit";
 }
